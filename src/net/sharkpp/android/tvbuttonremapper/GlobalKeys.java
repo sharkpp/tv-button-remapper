@@ -2,9 +2,11 @@ package net.sharkpp.android.tvbuttonremapper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * グローバルキー表（dumpsys window policy）と、コンポーネントの
+ * グローバルキー表（dumpsys window policy）と、パッケージの
  * 有効／無効状態（dumpsys package）の解析ユーティリティ。
  * Android 依存なし（JVM 単体テスト対象）。
  */
@@ -56,25 +58,26 @@ public final class GlobalKeys {
     }
 
     /**
-     * 受信コンポーネントの無効化／有効化に使う pm コマンドを組み立てる。
+     * 受信コンポーネントが属する「パッケージ全体」の無効化／有効化に使う
+     * pm コマンドを組み立てる。
      *
-     * 無効化は `pm disable` ではなく `pm disable-user --user 0` を使う。
-     * この機種（XRJ-55X90J / Android 12）ではシェル UID がコンポーネント状態を
-     * DISABLED（=2）に変更することが PackageManagerService で禁止されており、
-     * `pm disable` は SecurityException
-     * （"Shell cannot change component state for ... to 2"）で失敗する（実機確認済み）。
-     * 許可されるのは DISABLED_USER（=3）に倒す `pm disable-user` で、
-     * この状態でも対象は User 0 の disabledComponents に載るため、
-     * {@link #verifyDisabled} でそのまま検証できる。
+     * コンポーネント単位の状態変更はシェル UID には一切許可されていない。
+     * Android 7 以降、PackageManagerService はシェルからのコンポーネント
+     * 状態変更を SecurityException
+     * （"Shell cannot change component state for ..."）で拒否する。
+     * `pm disable <pkg>/<class>`（DISABLED=2 へ）も
+     * `pm disable-user --user 0 <pkg>/<class>`（DISABLED_USER=3 へ）も同様で、
+     * v2.1 / v2.2 の実機テストで両方とも失敗が確認済み。回避フラグは存在しない。
+     * シェルに許可されるのはパッケージ全体の状態遷移
+     * {DEFAULT, ENABLED, DISABLED_USER} のみなので、切替はパッケージ単位で行う。
      *
-     * 有効化（戻し）は `pm enable --user 0`。disable-user が付けた
-     * ユーザー単位の DISABLED_USER を、同じくユーザー単位で ENABLED に戻す
-     * 対のコマンドで、実行後は disabledComponents から外れる。
+     * 無効化: `pm disable-user --user 0 <pkg>`（パッケージを DISABLED_USER=3 へ）
+     * 有効化: `pm enable --user 0 <pkg>`（パッケージを ENABLED へ戻す）
      */
-    public static String toggleCommand(String component, boolean disable) {
+    public static String toggleCommand(String pkg, boolean disable) {
         return disable
-                ? "pm disable-user --user 0 " + component
-                : "pm enable --user 0 " + component;
+                ? "pm disable-user --user 0 " + pkg
+                : "pm enable --user 0 " + pkg;
     }
 
     public static String packageOf(String component) {
@@ -90,67 +93,60 @@ public final class GlobalKeys {
         return slash >= 0 ? norm.substring(slash + 1) : norm;
     }
 
-    public enum Verify { DISABLED, NOT_DISABLED, UNKNOWN }
+    /** パッケージの User 0 における有効状態の判定結果。 */
+    public enum PackageState { DISABLED_USER, ENABLED_OR_DEFAULT, UNKNOWN }
 
-    public static final class VerifyResult {
-        public final Verify status;
+    public static final class PackageStateResult {
+        public final PackageState status;
+        /** User 0 の enabled 値（0=DEFAULT, 1=ENABLED, 3=DISABLED_USER）。読めなければ -1。 */
+        public final int enabledValue;
         /** 判定の根拠となる dumpsys の抜粋（無い場合は空）。 */
         public final String excerpt;
 
-        VerifyResult(Verify status, String excerpt) {
+        PackageStateResult(PackageState status, int enabledValue, String excerpt) {
             this.status = status;
+            this.enabledValue = enabledValue;
             this.excerpt = excerpt == null ? "" : excerpt;
         }
     }
 
+    private static final Pattern USER0_ENABLED =
+            Pattern.compile("User 0:.*enabled=(\\d+)");
+
     /**
-     * dumpsys package <pkg> の出力について、User 0 の disabledComponents に
-     * 対象コンポーネントが含まれるかを判定する。
-     * - DISABLED: disabledComponents に対象があった
-     * - NOT_DISABLED: User 0 セクションは読めたが対象は無かった
-     * - UNKNOWN: User 0 セクション自体が見つからず判定できない
+     * dumpsys package <pkg> の出力から、User 0 のパッケージ enabled 状態を判定する。
+     * `User 0: ... enabled=<n>` 行の <n> を読む
+     * （0=DEFAULT, 1=ENABLED, 2=DISABLED, 3=DISABLED_USER）。
+     * - DISABLED_USER: enabled=3（pm disable-user で無効化された状態）
+     * - ENABLED_OR_DEFAULT: enabled=0 または 1
+     * - UNKNOWN: User 0 の enabled 行が見つからない、または想定外の値
      */
-    public static VerifyResult verifyDisabled(String dumpsys, String component) {
+    public static PackageStateResult verifyPackageState(String dumpsys) {
         if (dumpsys == null || dumpsys.isEmpty()) {
-            return new VerifyResult(Verify.UNKNOWN, "");
+            return new PackageStateResult(PackageState.UNKNOWN, -1, "");
         }
-        String cls = classOf(component);
-        String[] lines = dumpsys.split("\n");
-        boolean inUser0 = false;
-        boolean sawUser0 = false;
-        boolean inDisabled = false;
-        StringBuilder excerpt = new StringBuilder();
-        for (String raw : lines) {
+        for (String raw : dumpsys.split("\n")) {
             String line = raw.replace("\r", "");
-            String trimmed = line.trim();
-            if (trimmed.startsWith("User ")) {
-                inUser0 = trimmed.startsWith("User 0:");
-                if (inUser0) sawUser0 = true;
-                inDisabled = false;
-                continue;
-            }
-            if (!inUser0) continue;
-            if (trimmed.startsWith("disabledComponents:")) {
-                inDisabled = true;
-                excerpt.append(line).append('\n');
-                continue;
-            }
-            if (inDisabled) {
-                if (trimmed.isEmpty() || trimmed.endsWith(":")) {
-                    inDisabled = false;
+            Matcher m = USER0_ENABLED.matcher(line);
+            if (m.find()) {
+                int value;
+                try {
+                    value = Integer.parseInt(m.group(1));
+                } catch (NumberFormatException e) {
                     continue;
                 }
-                excerpt.append(line).append('\n');
-                if (trimmed.equals(cls) || trimmed.equals(component)
-                        || trimmed.endsWith("/" + cls)) {
-                    return new VerifyResult(Verify.DISABLED, excerpt.toString().trim());
+                PackageState status;
+                if (value == 3) {
+                    status = PackageState.DISABLED_USER;
+                } else if (value == 0 || value == 1) {
+                    status = PackageState.ENABLED_OR_DEFAULT;
+                } else {
+                    status = PackageState.UNKNOWN;
                 }
+                return new PackageStateResult(status, value, line.trim());
             }
         }
-        if (!sawUser0) {
-            String head = dumpsys.length() > 600 ? dumpsys.substring(0, 600) : dumpsys;
-            return new VerifyResult(Verify.UNKNOWN, head.trim());
-        }
-        return new VerifyResult(Verify.NOT_DISABLED, excerpt.toString().trim());
+        String head = dumpsys.length() > 600 ? dumpsys.substring(0, 600) : dumpsys;
+        return new PackageStateResult(PackageState.UNKNOWN, -1, head.trim());
     }
 }

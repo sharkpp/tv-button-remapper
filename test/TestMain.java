@@ -178,8 +178,9 @@ public class TestMain {
 
     static void testMarkedShell() {
         String token = "__TVBR_RC_abc123__";
-        check(MarkedShell.wrapCommand("pm disable a/b", token)
-                .equals("pm disable a/b; echo __TVBR_RC_abc123__$?"), "marker: wrap command");
+        check(MarkedShell.wrapCommand("pm disable-user --user 0 a.b", token)
+                .equals("pm disable-user --user 0 a.b; echo __TVBR_RC_abc123__$?"),
+                "marker: wrap command");
         String gen = MarkedShell.newToken();
         check(gen.startsWith("__TVBR_RC_") && gen.endsWith("__"), "marker: token format");
 
@@ -244,55 +245,69 @@ public class TestMain {
                 "com.sony.dtv.sonyvendorservice.remotekey.GlobalKeyReceiver"),
                 "globalkeys: classOf");
 
-        String dumpDisabled = "Packages:\n"
+        // コマンド組み立て: 切替はコンポーネント単位ではなくパッケージ単位。
+        // シェル UID はコンポーネント状態を一切変更できない（Android 7 以降の
+        // PackageManagerService の制限、v2.1/v2.2 で実機確認済み）ため、
+        // パッケージ全体に対して disable-user / enable を実行する。
+        String pkg = "com.sony.dtv.sonyvendorservice";
+        check(GlobalKeys.toggleCommand(pkg, true)
+                        .equals("pm disable-user --user 0 " + pkg),
+                "toggle: disable is package-level disable-user");
+        check(GlobalKeys.toggleCommand(pkg, false)
+                        .equals("pm enable --user 0 " + pkg),
+                "toggle: enable is package-level enable");
+
+        // パッケージ状態の検証: dumpsys package の `User 0: ... enabled=<n>` を読む。
+        // disable-user で無効化した状態（enabled=3 / DISABLED_USER）。
+        String dumpDisabledUserPkg = "Packages:\n"
                 + "  Package [com.sony.dtv.sonyvendorservice] (abc):\n"
                 + "    userId=10143\n"
-                + "    User 0: ceDataInode=1 installed=true hidden=false enabled=0\n"
-                + "      gids=[3003]\n"
-                + "      disabledComponents:\n"
-                + "        com.sony.dtv.sonyvendorservice.remotekey.GlobalKeyReceiver\n"
-                + "      enabledComponents:\n"
-                + "        com.sony.dtv.sonyvendorservice.SomeActivity\n";
-        GlobalKeys.VerifyResult vr = GlobalKeys.verifyDisabled(dumpDisabled, comp);
-        check(vr.status == GlobalKeys.Verify.DISABLED, "verify: disabled detected");
-        check(vr.excerpt.contains("GlobalKeyReceiver"), "verify: excerpt has entry");
+                + "    User 0: ceDataInode=1 installed=true hidden=false suspended=false"
+                + " distractionFlags=0 stopped=false notLaunched=false enabled=3"
+                + " instant=false virtual=false\n"
+                + "      gids=[3003]\n";
+        GlobalKeys.PackageStateResult psr = GlobalKeys.verifyPackageState(dumpDisabledUserPkg);
+        check(psr.status == GlobalKeys.PackageState.DISABLED_USER,
+                "pkgstate: enabled=3 is DISABLED_USER");
+        check(psr.enabledValue == 3, "pkgstate: enabled value 3");
+        check(psr.excerpt.contains("enabled=3"), "pkgstate: excerpt has User 0 line");
 
-        String dumpEnabled = "Packages:\n"
+        // 既定状態（enabled=0 / DEFAULT）と有効状態（enabled=1 / ENABLED）。
+        String dumpDefaultPkg = "Packages:\n"
                 + "  Package [com.sony.dtv.sonyvendorservice] (abc):\n"
-                + "    User 0: ceDataInode=1 installed=true hidden=false enabled=0\n"
-                + "      enabledComponents:\n"
-                + "        com.sony.dtv.sonyvendorservice.SomeActivity\n";
-        // コマンド組み立て: 無効化は disable-user（DISABLED_USER=3）、
-        // 有効化は enable --user 0。シェルから pm disable（DISABLED=2）は
-        // この機種では SecurityException になるため使わない。
-        check(GlobalKeys.toggleCommand(comp, true)
-                        .equals("pm disable-user --user 0 " + comp),
-                "toggle: disable uses disable-user");
-        check(GlobalKeys.toggleCommand(comp, false)
-                        .equals("pm enable --user 0 " + comp),
-                "toggle: enable uses enable --user 0");
+                + "    User 0: ceDataInode=1 installed=true hidden=false enabled=0\n";
+        check(GlobalKeys.verifyPackageState(dumpDefaultPkg).status
+                == GlobalKeys.PackageState.ENABLED_OR_DEFAULT,
+                "pkgstate: enabled=0 is ENABLED_OR_DEFAULT");
+        check(GlobalKeys.verifyPackageState(dumpDefaultPkg).enabledValue == 0,
+                "pkgstate: enabled value 0");
+        String dumpEnabledPkg = dumpDefaultPkg.replace("enabled=0", "enabled=1");
+        check(GlobalKeys.verifyPackageState(dumpEnabledPkg).status
+                == GlobalKeys.PackageState.ENABLED_OR_DEFAULT,
+                "pkgstate: enabled=1 is ENABLED_OR_DEFAULT");
 
-        // disable-user で無効化した場合（DISABLED_USER）も、対象は User 0 の
-        // disabledComponents に載るので、同じパーサで DISABLED と判定できる。
-        String dumpDisabledUser = "Packages:\n"
+        // 他ユーザーの行が先にあっても User 0 の行を読む（User 10: にも誤爆しない）。
+        String dumpMultiUser = "Packages:\n"
                 + "  Package [com.sony.dtv.sonyvendorservice] (abc):\n"
-                + "    userId=10143\n"
-                + "    User 0: ceDataInode=1 installed=true hidden=false enabled=0\n"
-                + "      gids=[3003]\n"
-                + "      disabledComponents:\n"
-                + "        com.sony.dtv.sonyvendorservice.remotekey.GlobalKeyReceiver\n"
-                + "      enabledComponents:\n"
-                + "        com.sony.dtv.sonyvendorservice.SomeActivity\n";
-        check(GlobalKeys.verifyDisabled(dumpDisabledUser, comp).status
-                == GlobalKeys.Verify.DISABLED, "verify: disabled-user detected");
+                + "    User 1: ceDataInode=0 installed=false hidden=false enabled=3\n"
+                + "    User 10: ceDataInode=0 installed=false hidden=false enabled=3\n"
+                + "    User 0: ceDataInode=1 installed=true hidden=false enabled=0\n";
+        GlobalKeys.PackageStateResult multi = GlobalKeys.verifyPackageState(dumpMultiUser);
+        check(multi.status == GlobalKeys.PackageState.ENABLED_OR_DEFAULT
+                && multi.enabledValue == 0, "pkgstate: reads User 0, not other users");
 
-        check(GlobalKeys.verifyDisabled(dumpEnabled, comp).status
-                == GlobalKeys.Verify.NOT_DISABLED, "verify: not disabled");
+        // 想定外の値（enabled=2）は UNKNOWN だが値と抜粋は残る。
+        String dumpWeird = dumpDefaultPkg.replace("enabled=0", "enabled=2");
+        GlobalKeys.PackageStateResult weird = GlobalKeys.verifyPackageState(dumpWeird);
+        check(weird.status == GlobalKeys.PackageState.UNKNOWN
+                && weird.enabledValue == 2, "pkgstate: enabled=2 is UNKNOWN with value");
 
-        check(GlobalKeys.verifyDisabled("まったく関係ない出力", comp).status
-                == GlobalKeys.Verify.UNKNOWN, "verify: unknown on garbage");
-        check(GlobalKeys.verifyDisabled(null, comp).status
-                == GlobalKeys.Verify.UNKNOWN, "verify: unknown on null");
+        check(GlobalKeys.verifyPackageState("まったく関係ない出力").status
+                == GlobalKeys.PackageState.UNKNOWN, "pkgstate: unknown on garbage");
+        check(GlobalKeys.verifyPackageState(null).status
+                == GlobalKeys.PackageState.UNKNOWN, "pkgstate: unknown on null");
+        check(GlobalKeys.verifyPackageState("").status
+                == GlobalKeys.PackageState.UNKNOWN, "pkgstate: unknown on empty");
     }
 
     // ---------- 4) モック adbd 統合テスト ----------
@@ -373,9 +388,8 @@ public class TestMain {
                                 int rc;
                                 boolean withMarker = true;
                                 if (dest.contains("pm disable-user")) {
-                                    body = "Component {com.sony.dtv.sonyvendorservice/"
-                                            + "com.sony.dtv.sonyvendorservice.remotekey."
-                                            + "GlobalKeyReceiver} new state: disabled-user\n";
+                                    body = "Package {com.sony.dtv.sonyvendorservice}"
+                                            + " new state: disabled-user\n";
                                     rc = 0;
                                 } else if (dest.contains("failcmd")) {
                                     body = "java.lang.SecurityException: cannot change state\n";
@@ -438,10 +452,7 @@ public class TestMain {
 
         // マーカー方式 exec: 正常系（終了コード 0、マーカー行は出力に含めない）
         AdbConnection.ExecResult r1 = conn.execMarked(
-                GlobalKeys.toggleCommand(
-                        "com.sony.dtv.sonyvendorservice/"
-                                + "com.sony.dtv.sonyvendorservice.remotekey.GlobalKeyReceiver",
-                        true), 5000);
+                GlobalKeys.toggleCommand("com.sony.dtv.sonyvendorservice", true), 5000);
         check(r1.markerSeen && r1.exitCode == 0, "mock: execMarked marker+rc0");
         check(r1.output.contains("new state: disabled-user") && !r1.output.contains("__TVBR_RC_"),
                 "mock: execMarked output excludes marker");

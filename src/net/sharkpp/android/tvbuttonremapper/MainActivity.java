@@ -21,8 +21,9 @@ import java.util.List;
 /**
  * メイン画面:
  *  - ADB 接続状態（未接続時は tcpip 手順と鍵許可の案内）
- *  - グローバルキー受信コンポーネント一覧（dumpsys window policy を解析、
- *    無効化/有効化ボタン付き）
+ *  - グローバルキー受信コンポーネント一覧（dumpsys window policy を解析。
+ *    切替はコンポーネント単位ではシェルから変更できないため、その受信先が
+ *    属するパッケージ全体の無効化/有効化ボタン付き）
  *  - キーマッピング一覧（タップで編集へ）
  *  - ボタン追加
  */
@@ -91,7 +92,8 @@ public class MainActivity extends Activity {
         AdbManager mgr = AdbManager.get(this);
         updateConnView(mgr.state(), mgr.stateDetail());
 
-        root.addView(text("■ グローバルキー受信コンポーネント", 20, Color.rgb(230, 170, 40)));
+        root.addView(text("■ グローバルキー受信コンポーネント（切替はパッケージ単位）",
+                20, Color.rgb(230, 170, 40)));
         Button refresh = button("一覧を取得／更新");
         refresh.setOnClickListener(v -> fetchGlobalKeys());
         root.addView(refresh);
@@ -173,14 +175,18 @@ public class MainActivity extends Activity {
         for (String[] e : globalKeys) {
             final String keyName = e[0];
             final String component = e[1];
+            final String pkg = GlobalKeys.packageOf(component);
             globalKeyContainer.addView(text(keyName, 17, Color.WHITE));
             globalKeyContainer.addView(text(component, 13, Color.LTGRAY));
+            globalKeyContainer.addView(text(
+                    "切替対象はこの受信先が属するパッケージ全体です: " + pkg,
+                    12, Color.rgb(230, 200, 90)));
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            Button disable = button("この受信先を無効化");
-            disable.setOnClickListener(v -> runPmToggle(component, true));
+            Button disable = button("このパッケージ全体を無効化");
+            disable.setOnClickListener(v -> runPackageToggle(pkg, true));
             Button enable = button("有効化（戻す）");
-            enable.setOnClickListener(v -> runPmToggle(component, false));
+            enable.setOnClickListener(v -> runPackageToggle(pkg, false));
             row.addView(disable, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             row.addView(enable, new LinearLayout.LayoutParams(
@@ -188,36 +194,45 @@ public class MainActivity extends Activity {
             globalKeyContainer.addView(row);
         }
         globalKeyContainer.addView(text(
-                "※ 無効化すると、その受信先が担当する元のキー動作（アプリ起動や "
-                        + "Play ストア表示）が止まります。切替を実行すると、実際のコマンド・"
-                        + "出力・状態が変わったかの検証結果をダイアログで表示します。",
+                "※ コンポーネント単位の状態変更はシェル権限ではできないため、切替は "
+                        + "パッケージ全体に対して行います。同じパッケージが複数の行に "
+                        + "出ている場合（例: com.sony.dtv.sonyvendorservice は "
+                        + "BUTTON_4/8/9 の3行）、どの行で操作しても対象は同一パッケージです。"
+                        + "無効化すると、そのパッケージの他機能も含めて全体が止まります"
+                        + "（元のキー動作＝アプリ起動や Play ストア表示も止まります）。"
+                        + "「有効化（戻す）」でいつでも元に戻せます。"
+                        + "切替を実行すると、実際のコマンド・出力・状態が変わったかの "
+                        + "検証結果をダイアログで表示します。",
                 12, Color.GRAY));
     }
 
     /**
-     * 受信コンポーネントの無効化／有効化を実行し、実行後に dumpsys package で
-     * 状態が実際に変わったかを検証して、結果をダイアログで表示する。
+     * パッケージ全体の無効化／有効化を実行し、実行後に dumpsys package で
+     * User 0 の enabled 状態が実際に変わったかを検証して、
+     * 結果をダイアログで表示する。
+     * コンポーネント単位の変更はシェルから一切できない（Android 7 以降の
+     * PackageManagerService の制限）ため、対象はパッケージ全体。
      */
-    private void runPmToggle(final String component, final boolean disable) {
+    private void runPackageToggle(final String pkg, final boolean disable) {
         final String label = disable ? "無効化" : "有効化";
-        // 無効化は pm disable ではなく pm disable-user（DISABLED_USER）を使う。
-        // シェルから DISABLED への変更はこの機種では SecurityException になる（v2.1 実機確認）。
-        final String command = GlobalKeys.toggleCommand(component, disable);
+        final String command = GlobalKeys.toggleCommand(pkg, disable);
         AdbManager mgr = AdbManager.get(this);
         if (!mgr.isConnected()) {
             showResultDialog(label + "できませんでした",
-                    "ADB 未接続のため実行できませんでした。\n\n実行予定コマンド:\n" + command);
+                    "ADB 未接続のため実行できませんでした。\n\n対象パッケージ:\n" + pkg
+                            + "\n\n実行予定コマンド:\n" + command);
             return;
         }
         mgr.execMarkedAsync(command, exec -> {
             if (exec == null) {
                 showResultDialog(label + "に失敗しました",
-                        "ADB 未接続のため実行できませんでした。\n\n実行コマンド:\n" + command);
+                        "ADB 未接続のため実行できませんでした。\n\n対象パッケージ:\n" + pkg
+                                + "\n\n実行コマンド:\n" + command);
                 return;
             }
-            String pkg = GlobalKeys.packageOf(component);
             mgr.execMarkedAsync("dumpsys package " + pkg, dump -> {
                 StringBuilder msg = new StringBuilder();
+                msg.append("対象パッケージ:\n").append(pkg).append("\n\n");
                 msg.append("実行コマンド:\n").append(command).append("\n\n");
                 msg.append("終了コード: ");
                 if (exec.markerSeen) {
@@ -230,25 +245,35 @@ public class MainActivity extends Activity {
                 msg.append("\n\n出力:\n");
                 msg.append(exec.output.trim().isEmpty() ? "（出力なし）" : exec.output.trim());
 
-                msg.append("\n\n検証（dumpsys package ").append(pkg).append("）:\n");
+                msg.append("\n\n検証（dumpsys package ").append(pkg)
+                        .append(" の User 0 の enabled 状態）:\n");
                 if (dump == null) {
                     msg.append("検証コマンドを実行できませんでした（未接続）。");
                 } else {
-                    GlobalKeys.VerifyResult vr =
-                            GlobalKeys.verifyDisabled(dump.output, component);
+                    GlobalKeys.PackageStateResult vr =
+                            GlobalKeys.verifyPackageState(dump.output);
                     switch (vr.status) {
-                        case DISABLED:
+                        case DISABLED_USER:
                             msg.append(disable
-                                    ? "無効化を確認しました（User 0 の disabledComponents に含まれています）。"
-                                    : "まだ無効化されたままです（User 0 の disabledComponents に残っています）。");
+                                    ? "無効化を確認しました（User 0: enabled=3 / DISABLED_USER）。"
+                                    : "まだ無効化されたままです（User 0: enabled=3 / DISABLED_USER）。");
                             break;
-                        case NOT_DISABLED:
+                        case ENABLED_OR_DEFAULT:
                             msg.append(disable
-                                    ? "状態が変わっていませんでした（User 0 の disabledComponents に対象がありません）。"
-                                    : "有効化を確認しました（User 0 の disabledComponents に含まれていません）。");
+                                    ? "状態が変わっていませんでした（User 0: enabled="
+                                            + vr.enabledValue + "）。"
+                                    : "有効化を確認しました（User 0: enabled="
+                                            + vr.enabledValue + "）。");
                             break;
                         default:
-                            msg.append("判定できませんでした。dumpsys の抜粋:\n")
+                            msg.append("判定できませんでした");
+                            if (vr.enabledValue >= 0) {
+                                msg.append("（User 0: enabled=").append(vr.enabledValue)
+                                        .append(" は想定外の値です）");
+                            } else {
+                                msg.append("（User 0 の enabled 値が読めませんでした）");
+                            }
+                            msg.append("。dumpsys の抜粋:\n")
                                     .append(vr.excerpt.isEmpty() ? "（抜粋なし）" : vr.excerpt);
                             break;
                     }

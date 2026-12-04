@@ -20,8 +20,10 @@ X90J のサービスボタンは、Android のキーコードでは大半が同�
 - `getevent -l /dev/input/event4` を常時読み、MSC_SCAN でボタンを識別して
   割当先アプリを起動する（ForegroundService で常駐）
 - `dumpsys window policy` からグローバルキー受信コンポーネントの一覧を取得し、
-  画面から `pm disable-user --user 0` / `pm enable --user 0` で
-  無効化・有効化できる
+  画面から、その受信先が属する **パッケージ全体** を
+  `pm disable-user --user 0 <パッケージ>` / `pm enable --user 0 <パッケージ>` で
+  無効化・有効化できる（コンポーネント単位の切替はシェルからは不可。
+  経緯は「v2.3 での変更」参照）
 - 切断時は指数バックオフで自動再接続する
 
 マッピングはアプリ内部ストレージ（`filesDir/mappings.json`）に保存します。
@@ -47,14 +49,46 @@ v1 の「別デーモンスクリプト＋ファイルブリッジ」構成は v
   この機種（Android 12）ではシェル UID に禁止されており、
   `SecurityException: Shell cannot change component state for ... to 2`
   （終了コード 255、状態は不変）で失敗することが確定したため。
-  `pm disable-user` は DISABLED_USER（=3）に倒す経路で、シェルに許可されている。
-  この状態でも対象は User 0 の disabledComponents に載るので、
-  実行後検証（dumpsys package）はそのまま機能する
 - 有効化（戻し）は **`pm enable --user 0`** に変更。disable-user が付けた
   ユーザー単位の状態を、同じユーザー指定で ENABLED に戻す対のコマンド
-- なお、disable-user が実機で実際に通るか・戻しが効くかは **v2.2 では未検証**。
-  結果は従来どおりダイアログにコマンド全文・終了コード・出力・検証結果が出るので、
-  実機で確認してほしい
+- ただしこの時点ではまだコンポーネント単位の指定で、v2.2 の実機テストでも
+  `pm disable-user`（コンポーネント指定）は同じ SecurityException
+  （"... to 3"、終了コード 255、状態は不変）で失敗した。v2.3 で対処した
+
+### v2.3 での変更
+
+- **根本原因の確定**: コンポーネント単位の状態変更は、対象コンポーネントや
+  状態値によらず、シェル UID には **一切** 許可されていない。
+  Android 7 以降、PackageManagerService がシェルからのコンポーネント状態変更を
+  SecurityException（"Shell cannot change component state"）で拒否する仕様で、
+  回避フラグは存在しない（AOSP の仕様。v2.1 で `pm disable <pkg>/<class>`、
+  v2.2 で `pm disable-user --user 0 <pkg>/<class>` の両方とも実機で失敗を確認）。
+  シェルに許可されるのは **パッケージ全体** の状態遷移
+  {DEFAULT, ENABLED, DISABLED_USER} のみ
+- **切替をパッケージ単位に変更**: 一覧の各行の「無効化／有効化」は、その行の
+  受信コンポーネントが属するパッケージ全体に対する操作になった
+  （無効化: `pm disable-user --user 0 <パッケージ>`、
+  有効化: `pm enable --user 0 <パッケージ>`）。
+  UI にも「このパッケージ全体を無効化します」と明示し、行ごとに
+  切替対象パッケージ名を表示する。同じパッケージが複数行に出る場合
+  （例: `com.sony.dtv.sonyvendorservice` は BUTTON_4/8/9 の3行）は、
+  どの行で操作しても対象は同一パッケージ
+- **実行後検証もパッケージ単位に変更**: `dumpsys package <パッケージ>` の
+  `User 0: ... enabled=<n>` 行を見て判定する
+  （無効化時は enabled=3（DISABLED_USER）、有効化時は enabled=0（DEFAULT）
+  または 1（ENABLED）であることを確認し、結果ダイアログに表示する）。
+  従来の disabledComponents チェックは使わない
+- **副作用と可逆性**: パッケージを無効化すると、そのパッケージが担う
+  **他機能も含めて全体が止まる**（例: sonyvendorservice にはサービスボタン
+  以外のベンダー機能が含まれている可能性がある）。一方で変更は
+  `pm enable`（アプリ内の「有効化（戻す）」）で **即座に戻せる**
+- **注意（再起動のタイミング）**: パッケージ状態の変更は packages.xml へ
+  非同期に書き戻されるため、**切替直後に再起動すると、フラッシュ前に
+  変更が失われることがある**。切り替えたらしばらく（少なくとも数十秒）
+  待ってから再起動すること
+- なお、パッケージ単位の切替が実機で実際に通るかは **v2.3 では未検証**。
+  結果は従来どおりダイアログにコマンド全文・終了コード・出力・検証結果が
+  出るので、実機で確認してほしい
 
 ## セットアップ
 
@@ -88,12 +122,18 @@ adb install tv-button-remapper.apk
 1. アプリ「TV Button Remapper」を開く。常駐サービスが開始され、
    画面上部に ADB 接続状態が出ます。
 2. 「グローバルキー受信コンポーネント」の一覧取得を押すと、
-   受信先コンポーネントが一覧表示されます。割り当てを変えたいボタンの
-   受信先（例:
-   `com.sony.dtv.sonyvendorservice/com.sony.dtv.sonyvendorservice.remotekey.GlobalKeyReceiver`）
-   を「無効化」すると、元のアプリ起動（および無効時の Play ストア表示）が止まります。
+   受信先コンポーネントが一覧表示されます。切替はコンポーネント単位では
+   できないため、「このパッケージ全体を無効化」を押すと、その受信先が属する
+   **パッケージ全体**（行ごとに表示されます。例:
+   `com.sony.dtv.sonyvendorservice`）が無効化され、元のアプリ起動
+   （および無効時の Play ストア表示）が止まります。
+   同じパッケージが複数行に出ている場合は、どの行で操作しても同じです。
    戻すときは「有効化（戻す）」。
-   ※ 現在有効かどうかは画面からは分かりません。
+   ※ パッケージを無効化するとそのパッケージの他機能も止まります。
+   ※ 切替直後の再起動は、変更が保存される前に失われることがあるので
+   しばらく待ってからにしてください。
+   ※ 現在有効かどうかは画面からは分かりません（切替時の結果ダイアログで
+   検証結果が表示されます）。
 3. 「ボタン追加」を押し、学習画面でリモコンのキーを押す。
    スキャンコードが取得できたら編集画面に進むので、名前を付け、
    「アプリを選ぶ」から割当先を選んで保存します。
@@ -106,9 +146,23 @@ adb install tv-button-remapper.apk
   （ヘッダ/チェックサム/公開鍵 blob/署名、モック adbd とのハンドシェイクと
   shell ストリームの往復）は JVM 上の単体テスト（`test/TestMain.java`）で
   確認済みです。実機（XRJ-55X90J）では v2.1 で自己 ADB 接続と結果ダイアログ、
-  `pm disable` が SecurityException で失敗することまで確認しましたが、
-  v2.2 の `pm disable-user` による無効化と `pm enable` による戻しが
-  実機で通るかは未検証です。
+  コンポーネント単位の `pm disable` と、v2.2 でコンポーネント単位の
+  `pm disable-user` が、いずれも SecurityException で失敗することまで
+  確認しました。v2.3 の **パッケージ単位** の切替
+  （`pm disable-user --user 0 <パッケージ>` / `pm enable --user 0 <パッケージ>`）と
+  enabled 状態による検証が実機で通るかは未検証です。
+- **コンポーネント単位の切替はできません**（Android 7 以降の AOSP 制限で、
+  シェル UID はコンポーネント状態を変更できず、回避フラグもありません）。
+  そのため切替はパッケージ単位のみです。
+- **パッケージ無効化の副作用**: 対象パッケージの他機能も含めて全体が
+  止まります。例えば `com.sony.dtv.sonyvendorservice` にはサービスボタン
+  以外のベンダー機能が含まれている可能性があり、無効化の影響範囲は
+  実機で様子を見る必要があります。問題があれば「有効化（戻す）」で
+  即座に元へ戻せます。
+- **切替直後の再起動で変更が失われることがあります**。パッケージ状態は
+  packages.xml へ非同期に書き戻されるため、切り替えた直後に再起動すると
+  フラッシュ前の変更が消える場合があります。切替後しばらく待ってから
+  再起動してください。
 - **テレビを再起動すると adbd の TCP モードが解除される場合があります。**
   その場合、サービスは再接続リトライを続けますが、復旧には PC から
   `adb tcpip 5555` の再実行が必要です（BOOT_COMPLETED でサービス自体は
@@ -116,10 +170,9 @@ adb install tv-button-remapper.apk
 - 入力デバイスは `/dev/input/event4` 固定です（X90J の実測値）。
   別の機種・再ペアリング等で変わる場合は `AdbManager.INPUT_DEVICE` を
   書き換えてください。
-- 受信コンポーネントの無効化は、そのコンポーネントが担当する
-  他のキー（例: BUTTON_8 等、サービスボタン以外の割当がある場合）にも
-  影響する可能性があります。様子を見ながら切り戻せるよう、
-  有効化はアプリからいつでも実行できます。
+- パッケージ単位の無効化は、そのパッケージが受け持つすべてのキー
+  （例: sonyvendorservice なら BUTTON_4/8/9）にも当然影響します。
+  キー単位で元の動作だけを選んで止めることはできません。
 - v1 から applicationId を変更したため（`net.sharkpp.android.buttonremap` →
   `net.sharkpp.android.tvbuttonremapper`）、v1 とは別アプリとして
   インストールされます。マッピングは引き継がれません。
@@ -130,6 +183,7 @@ ADB 層の単体テスト（JVM のみで実行可能）:
 
 ```sh
 javac -encoding UTF-8 -d /tmp/adbtest \
+  src/net/sharkpp/android/tvbuttonremapper/GlobalKeys.java \
   $(find src -path '*adb*' -name '*.java') test/TestMain.java
 java -cp /tmp/adbtest TestMain
 ```
