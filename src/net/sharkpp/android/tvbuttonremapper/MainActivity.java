@@ -200,7 +200,9 @@ public class MainActivity extends Activity {
      */
     private void runPmToggle(final String component, final boolean disable) {
         final String label = disable ? "無効化" : "有効化";
-        final String command = "pm " + (disable ? "disable " : "enable ") + component;
+        // 無効化は pm disable ではなく pm disable-user（DISABLED_USER）を使う。
+        // シェルから DISABLED への変更はこの機種では SecurityException になる（v2.1 実機確認）。
+        final String command = GlobalKeys.toggleCommand(component, disable);
         AdbManager mgr = AdbManager.get(this);
         if (!mgr.isConnected()) {
             showResultDialog(label + "できませんでした",

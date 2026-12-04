@@ -20,7 +20,8 @@ X90J のサービスボタンは、Android のキーコードでは大半が同�
 - `getevent -l /dev/input/event4` を常時読み、MSC_SCAN でボタンを識別して
   割当先アプリを起動する（ForegroundService で常駐）
 - `dumpsys window policy` からグローバルキー受信コンポーネントの一覧を取得し、
-  画面から `pm disable` / `pm enable` で無効化・有効化できる
+  画面から `pm disable-user --user 0` / `pm enable --user 0` で
+  無効化・有効化できる
 - 切断時は指数バックオフで自動再接続する
 
 マッピングはアプリ内部ストレージ（`filesDir/mappings.json`）に保存します。
@@ -38,6 +39,22 @@ v1 の「別デーモンスクリプト＋ファイルブリッジ」構成は v
   disabledComponents に入ったか（／抜けたか）を検証して結果に表示する
 - グローバルキー表のコンポーネント名で、相対クラス名
   （`.remotekey.GlobalKeyReceiver` 形式）を完全名に展開するよう統一
+
+### v2.2 での変更
+
+- 無効化コマンドを `pm disable` から **`pm disable-user --user 0`** に変更。
+  v2.1 の実機テストで、`pm disable`（コンポーネント状態を DISABLED=2 にする）は
+  この機種（Android 12）ではシェル UID に禁止されており、
+  `SecurityException: Shell cannot change component state for ... to 2`
+  （終了コード 255、状態は不変）で失敗することが確定したため。
+  `pm disable-user` は DISABLED_USER（=3）に倒す経路で、シェルに許可されている。
+  この状態でも対象は User 0 の disabledComponents に載るので、
+  実行後検証（dumpsys package）はそのまま機能する
+- 有効化（戻し）は **`pm enable --user 0`** に変更。disable-user が付けた
+  ユーザー単位の状態を、同じユーザー指定で ENABLED に戻す対のコマンド
+- なお、disable-user が実機で実際に通るか・戻しが効くかは **v2.2 では未検証**。
+  結果は従来どおりダイアログにコマンド全文・終了コード・出力・検証結果が出るので、
+  実機で確認してほしい
 
 ## セットアップ
 
@@ -85,11 +102,13 @@ adb install tv-button-remapper.apk
 
 ## 既知の制約（v2）
 
-- **実機未検証**です。ADB クライアントのプロトコル処理
+- **実機検証は部分的**です。ADB クライアントのプロトコル処理
   （ヘッダ/チェックサム/公開鍵 blob/署名、モック adbd とのハンドシェイクと
   shell ストリームの往復）は JVM 上の単体テスト（`test/TestMain.java`）で
-  確認済みですが、実機 adbd との接続・鍵許可ダイアログ・getevent 常駐・
-  pm コマンド実行の一連の動作は XRJ-55X90J 実機での確認がこれからです。
+  確認済みです。実機（XRJ-55X90J）では v2.1 で自己 ADB 接続と結果ダイアログ、
+  `pm disable` が SecurityException で失敗することまで確認しましたが、
+  v2.2 の `pm disable-user` による無効化と `pm enable` による戻しが
+  実機で通るかは未検証です。
 - **テレビを再起動すると adbd の TCP モードが解除される場合があります。**
   その場合、サービスは再接続リトライを続けますが、復旧には PC から
   `adb tcpip 5555` の再実行が必要です（BOOT_COMPLETED でサービス自体は

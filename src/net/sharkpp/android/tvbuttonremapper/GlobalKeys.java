@@ -55,6 +55,28 @@ public final class GlobalKeys {
         return pkg + "/" + cls;
     }
 
+    /**
+     * 受信コンポーネントの無効化／有効化に使う pm コマンドを組み立てる。
+     *
+     * 無効化は `pm disable` ではなく `pm disable-user --user 0` を使う。
+     * この機種（XRJ-55X90J / Android 12）ではシェル UID がコンポーネント状態を
+     * DISABLED（=2）に変更することが PackageManagerService で禁止されており、
+     * `pm disable` は SecurityException
+     * （"Shell cannot change component state for ... to 2"）で失敗する（実機確認済み）。
+     * 許可されるのは DISABLED_USER（=3）に倒す `pm disable-user` で、
+     * この状態でも対象は User 0 の disabledComponents に載るため、
+     * {@link #verifyDisabled} でそのまま検証できる。
+     *
+     * 有効化（戻し）は `pm enable --user 0`。disable-user が付けた
+     * ユーザー単位の DISABLED_USER を、同じくユーザー単位で ENABLED に戻す
+     * 対のコマンドで、実行後は disabledComponents から外れる。
+     */
+    public static String toggleCommand(String component, boolean disable) {
+        return disable
+                ? "pm disable-user --user 0 " + component
+                : "pm enable --user 0 " + component;
+    }
+
     public static String packageOf(String component) {
         if (component == null) return "";
         int slash = component.indexOf('/');
