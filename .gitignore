@@ -1,0 +1,4 @@
+# 生成物
+*.apk
+*.idsig
+build/
