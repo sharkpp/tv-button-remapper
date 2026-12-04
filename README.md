@@ -1,4 +1,4 @@
-# ボタンリマップ (buttonremap)
+# TV Button Remapper (tv-button-remapper)
 
 Sony BRAVIA XRJ-55X90J のリモコンのサービスボタン（Hulu / Netflix 等）を、
 好きなアプリに割り当て直すための自作・軽量リマッパーです。
@@ -41,10 +41,10 @@ PC から `adb connect <テレビのIP>:5555` できること。
 ### 1. アプリのインストール
 
 ```sh
-adb install buttonremap.apk
+adb install tv-button-remapper.apk
 ```
 
-（このリポジトリから作る場合は `./build.sh` で `buttonremap.apk` が生成されます。
+（このリポジトリから作る場合は `./build.sh` で `tv-button-remapper.apk` が生成されます。
 ビルドには `~/workspace/tools/` の JDK 17 と Android SDK を使います。）
 
 ### 2. デーモンの配置と起動
@@ -65,7 +65,7 @@ adb shell "pkill -f buttonremap_daemon"
 
 ### 3. アプリ側の使い方
 
-1. アプリ「ボタンリマップ」を開く。
+1. アプリ「TV Button Remapper」を開く。
 2. 「グローバルキー受信コンポーネント」に一覧が出ていればデーモン連携は OK。
    割り当てを変えたいボタンの受信先（例:
    `com.sony.dtv.sonyvendorservice/com.sony.dtv.sonyvendorservice.remotekey.GlobalKeyReceiver`）

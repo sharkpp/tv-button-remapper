@@ -51,10 +51,10 @@ echo "== apksigner sign =="
 "$BT/apksigner" sign \
     --ks "$PROJ/debug.keystore" --ks-pass pass:android \
     --key-pass pass:android --ks-key-alias androiddebugkey \
-    --out "$PROJ/buttonremap.apk" "$BUILD/aligned.apk"
+    --out "$PROJ/tv-button-remapper.apk" "$BUILD/aligned.apk"
 
 echo "== verify =="
-"$BT/apksigner" verify --print-certs "$PROJ/buttonremap.apk"
-"$BT/aapt2" dump badging "$PROJ/buttonremap.apk" | head -8
-ls -la "$PROJ/buttonremap.apk"
+"$BT/apksigner" verify --print-certs "$PROJ/tv-button-remapper.apk"
+"$BT/aapt2" dump badging "$PROJ/tv-button-remapper.apk" | head -8
+ls -la "$PROJ/tv-button-remapper.apk"
 echo "BUILD OK"

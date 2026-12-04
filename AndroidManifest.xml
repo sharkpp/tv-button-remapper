@@ -16,7 +16,7 @@
         android:required="false" />
 
     <application
-        android:label="ボタンリマップ"
+        android:label="TV Button Remapper"
         android:icon="@drawable/icon"
         android:banner="@drawable/banner"
         android:theme="@android:style/Theme.Material.NoActionBar">
