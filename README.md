@@ -3,7 +3,7 @@
 Sony BRAVIA XRJ-55X90J のリモコンのサービスボタン（Hulu / Netflix 等）を、
 好きなアプリに割り当て直すための自作・軽量リマッパーです。
 
-## なぜこの構成なのか
+## なぜこの仕組みなのか
 
 X90J のサービスボタンは、Android のキーコードでは大半が同一（KEYCODE_BUTTON_9）に
 潰れてしまい、システムのグローバルキー処理
@@ -12,87 +12,99 @@ X90J のサービスボタンは、Android のキーコードでは大半が同�
 ただしカーネル入力層ではボタンごとに異なる MSC_SCAN が出ています
 （実機の `/dev/input/event4` で確認済み）。
 
-そこで本プロジェクトは2層構成にしています。
+通常アプリは `/dev/input` を読めないので、v2 では **アプリ自身が ADB クライアントに
+なって TV の adbd（127.0.0.1:5555）に接続**し、シェル権限で以下を行います。
+外部ライブラリは使わず、ADB プロトコルの最小クライアントを自前実装しています
+（`src/net/sharkpp/android/tvbuttonremapper/adb/`）。
 
-- **デーモン** (`daemon/buttonremap_daemon.sh`): シェル権限で常駐し、
-  `getevent` を監視して MSC_SCAN でボタンを識別し、割当先アプリを起動する。
-  あわせてグローバルキー受信コンポーネントの一覧取得と、
-  アプリから依頼されたコマンド（pm disable/enable 等）の実行も担う。
-- **設定アプリ** (`net.sharkpp.android.buttonremap`): D-pad で操作できる
-  設定 UI。マッピングの学習・編集と、受信コンポーネントの無効化/有効化の
-  依頼を行う。
+- `getevent -l /dev/input/event4` を常時読み、MSC_SCAN でボタンを識別して
+  割当先アプリを起動する（ForegroundService で常駐）
+- `dumpsys window policy` からグローバルキー受信コンポーネントの一覧を取得し、
+  画面から `pm disable` / `pm enable` で無効化・有効化できる
+- 切断時は指数バックオフで自動再接続する
 
-両者はファイルブリッジで連携します。共有ディレクトリは
-`/sdcard/Android/data/net.sharkpp.android.buttonremap/files/` です。
-
-| ファイル | 書く側 | 内容 |
-|---|---|---|
-| `mappings.json` | アプリ | `[{"scan":"000c04e6","name":"Hulu","package":"..."}]` |
-| `events.log` | デーモン | DOWN イベント (`MSC_SCAN xxxxxxxx`)、64KB 超でローテーション |
-| `globalkeys.txt` | デーモン | `dumpsys window policy` から抽出した GlobalKey 行 |
-| `commands.txt` | アプリ | 1行1コマンド。デーモンが実行して消去 |
-| `status.log` | デーモン | コマンド実行結果・起動ログ |
+マッピングはアプリ内部ストレージ（`filesDir/mappings.json`）に保存します。
+v1 の「別デーモンスクリプト＋ファイルブリッジ」構成は v2 で廃止しました。
 
 ## セットアップ
 
-前提: テレビで開発者オプションと ADB デバッグ（USB/ネットワーク）を有効化し、
-PC から `adb connect <テレビのIP>:5555` できること。
+### 前提（初回のみ・PC が必要）
 
-### 1. アプリのインストール
+テレビで開発者オプションと ADB デバッグを有効化し、PC からテレビへ
+接続できる状態で、次を1回だけ実行してください。
+
+```sh
+adb connect <テレビのIP>:5555
+adb tcpip 5555
+```
+
+これで adbd が TCP モード（ポート 5555）になります。
+その後アプリを起動すると、アプリが 127.0.0.1:5555 への接続を試みます。
+**初回接続時はテレビ画面に「USB デバッグを許可しますか？」の
+RSA 鍵許可ダイアログが出るので、許可してください**
+（鍵はアプリ内部ストレージに生成・永続化され、次回以降は自動で認証されます）。
+
+### インストール
 
 ```sh
 adb install tv-button-remapper.apk
 ```
 
-（このリポジトリから作る場合は `./build.sh` で `tv-button-remapper.apk` が生成されます。
-ビルドには `~/workspace/tools/` の JDK 17 と Android SDK を使います。）
+（このリポジトリから作る場合は `./build.sh` で `tv-button-remapper.apk` が
+生成されます。ビルドには `~/workspace/tools/` の JDK 17 と Android SDK を使います。）
 
-### 2. デーモンの配置と起動
+### 使い方
 
-```sh
-adb push daemon/buttonremap_daemon.sh /data/local/tmp/
-adb shell "chmod 755 /data/local/tmp/buttonremap_daemon.sh"
-adb shell "nohup sh /data/local/tmp/buttonremap_daemon.sh >/data/local/tmp/buttonremap_daemon.log 2>&1 &"
-```
-
-停止:
-
-```sh
-adb shell "pkill -f buttonremap_daemon"
-```
-
-**注意: テレビを再起動するとデーモンは落ちます。再起動後は手順2をもう一度実行してください。**
-
-### 3. アプリ側の使い方
-
-1. アプリ「TV Button Remapper」を開く。
-2. 「グローバルキー受信コンポーネント」に一覧が出ていればデーモン連携は OK。
-   割り当てを変えたいボタンの受信先（例:
+1. アプリ「TV Button Remapper」を開く。常駐サービスが開始され、
+   画面上部に ADB 接続状態が出ます。
+2. 「グローバルキー受信コンポーネント」の一覧取得を押すと、
+   受信先コンポーネントが一覧表示されます。割り当てを変えたいボタンの
+   受信先（例:
    `com.sony.dtv.sonyvendorservice/com.sony.dtv.sonyvendorservice.remotekey.GlobalKeyReceiver`）
-   を「無効化」する。これで元のアプリ起動（および無効時の Play ストア表示）が止まる。
+   を「無効化」すると、元のアプリ起動（および無効時の Play ストア表示）が止まります。
    戻すときは「有効化（戻す）」。
-   ※ 無効化/有効化はデーモン経由で数秒以内に実行され、結果は画面下部の
-   status.log 表示に出ます。現在有効かどうかはこの画面からは分かりません。
+   ※ 現在有効かどうかは画面からは分かりません。
 3. 「ボタン追加」を押し、学習画面でリモコンのキーを押す。
    スキャンコードが取得できたら編集画面に進むので、名前を付け、
-   「アプリを選ぶ」から割当先を選んで保存する。
-4. 以後はそのキーを押すと、デーモンが割当先アプリを起動します。
+   「アプリを選ぶ」から割当先を選んで保存します。
+4. 以後はそのキーを押すと、常駐サービスが割当先アプリを起動します。
    マッピング行を選べば名前・割当先の変更や削除ができます。
 
-## 既知の制約（v1）
+## 既知の制約（v2）
 
-- **実機未検証**です。ファイルブリッジの形式と getevent の出力形式は
-  実機（XRJ-55X90J）で取得したログに合わせてありますが、
-  アプリ＋デーモンを通した動作確認はこれからです。
+- **実機未検証**です。ADB クライアントのプロトコル処理
+  （ヘッダ/チェックサム/公開鍵 blob/署名、モック adbd とのハンドシェイクと
+  shell ストリームの往復）は JVM 上の単体テスト（`test/TestMain.java`）で
+  確認済みですが、実機 adbd との接続・鍵許可ダイアログ・getevent 常駐・
+  pm コマンド実行の一連の動作は XRJ-55X90J 実機での確認がこれからです。
+- **テレビを再起動すると adbd の TCP モードが解除される場合があります。**
+  その場合、サービスは再接続リトライを続けますが、復旧には PC から
+  `adb tcpip 5555` の再実行が必要です（BOOT_COMPLETED でサービス自体は
+  再開を試みます）。
 - 入力デバイスは `/dev/input/event4` 固定です（X90J の実測値）。
-  別の機種・再ペアリング等で変わる場合はデーモンの `DEVICE` を書き換えてください。
-- デーモンの mappings.json パースは簡易実装です。マッピング名や
-  パッケージ名に `"` を含む場合は正しく読めません。
-- デーモンは再起動で落ちます（上記）。常駐の自動化は今後の課題です。
+  別の機種・再ペアリング等で変わる場合は `AdbManager.INPUT_DEVICE` を
+  書き換えてください。
 - 受信コンポーネントの無効化は、そのコンポーネントが担当する
   他のキー（例: BUTTON_8 等、サービスボタン以外の割当がある場合）にも
   影響する可能性があります。様子を見ながら切り戻せるよう、
-  有効化コマンドはアプリからいつでも送れます。
+  有効化はアプリからいつでも実行できます。
+- v1 から applicationId を変更したため（`net.sharkpp.android.buttonremap` →
+  `net.sharkpp.android.tvbuttonremapper`）、v1 とは別アプリとして
+  インストールされます。マッピングは引き継がれません。
+
+## テスト
+
+ADB 層の単体テスト（JVM のみで実行可能）:
+
+```sh
+javac -encoding UTF-8 -d /tmp/adbtest \
+  $(find src -path '*adb*' -name '*.java') test/TestMain.java
+java -cp /tmp/adbtest TestMain
+```
+
+※ この開発 VM では Java のループバック TCP がプロキシに横取りされるため、
+モック adbd との統合テストはパイプストリーム経由で接続しています
+（プロトコル処理自体は実ソケットと同一経路です）。
 
 ## 開発メモ
 

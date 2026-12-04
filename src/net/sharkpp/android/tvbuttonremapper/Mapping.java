@@ -1,4 +1,4 @@
-package net.sharkpp.android.buttonremap;
+package net.sharkpp.android.tvbuttonremapper;
 
 public class Mapping {
     public String scan = "";

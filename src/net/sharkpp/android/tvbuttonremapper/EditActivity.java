@@ -1,4 +1,4 @@
-package net.sharkpp.android.buttonremap;
+package net.sharkpp.android.tvbuttonremapper;
 
 import android.app.Activity;
 import android.content.Intent;
@@ -35,7 +35,7 @@ public class EditActivity extends Activity {
         if (scan == null) scan = "";
 
         Mapping current = null;
-        for (Mapping m : Bridge.loadMappings(this)) {
+        for (Mapping m : MappingStore.load(this)) {
             if (m.scan.equals(scan)) { current = m; break; }
         }
         if (current != null) selectedPkg = current.pkg;
@@ -107,7 +107,7 @@ public class EditActivity extends Activity {
     }
 
     private void save() {
-        List<Mapping> list = Bridge.loadMappings(this);
+        List<Mapping> list = MappingStore.load(this);
         boolean found = false;
         for (Mapping m : list) {
             if (m.scan.equals(scan)) {
@@ -120,16 +120,16 @@ public class EditActivity extends Activity {
         if (!found) {
             list.add(new Mapping(scan, nameEdit.getText().toString().trim(), selectedPkg));
         }
-        Bridge.saveMappings(this, list);
+        MappingStore.save(this, list);
         Toast.makeText(this, "保存しました", Toast.LENGTH_SHORT).show();
     }
 
     private void delete() {
-        List<Mapping> list = Bridge.loadMappings(this);
+        List<Mapping> list = MappingStore.load(this);
         for (int i = list.size() - 1; i >= 0; i--) {
             if (list.get(i).scan.equals(scan)) list.remove(i);
         }
-        Bridge.saveMappings(this, list);
+        MappingStore.save(this, list);
         Toast.makeText(this, "削除しました", Toast.LENGTH_SHORT).show();
     }
 

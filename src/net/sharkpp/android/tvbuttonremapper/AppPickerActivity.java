@@ -1,4 +1,4 @@
-package net.sharkpp.android.buttonremap;
+package net.sharkpp.android.tvbuttonremapper;
 
 import android.app.Activity;
 import android.content.Intent;
