@@ -1,6 +1,7 @@
 package net.sharkpp.android.tvbuttonremapper;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -12,9 +13,9 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
-import java.util.ArrayList;
+import net.sharkpp.android.tvbuttonremapper.adb.AdbConnection;
+
 import java.util.List;
 
 /**
@@ -43,12 +44,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        String serviceError = null;
         try {
             RemapService.start(this);
         } catch (Exception e) {
-            Toast.makeText(this, "サービス開始に失敗: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            serviceError = e.getMessage();
         }
         buildUi();
+        if (serviceError != null) {
+            showResultDialog("サービス開始に失敗",
+                    "常駐サービスの開始に失敗しました。\n\n" + serviceError);
+        }
     }
 
     @Override
@@ -133,17 +139,20 @@ public class MainActivity extends Activity {
     private void fetchGlobalKeys() {
         AdbManager mgr = AdbManager.get(this);
         if (!mgr.isConnected()) {
-            Toast.makeText(this, "ADB 未接続です", Toast.LENGTH_SHORT).show();
+            showResultDialog("一覧を取得できません",
+                    "ADB 未接続のため `dumpsys window policy` を実行できませんでした。");
             return;
         }
         fetchingKeys = true;
         mgr.execAsync("dumpsys window policy", result -> {
             fetchingKeys = false;
             if (result == null) {
-                Toast.makeText(this, "dumpsys の取得に失敗しました", Toast.LENGTH_LONG).show();
+                showResultDialog("一覧の取得に失敗",
+                        "`dumpsys window policy` の出力が取得できませんでした"
+                                + "（未接続またはタイムアウト）。");
                 return;
             }
-            globalKeys = parseGlobalKeys(result);
+            globalKeys = GlobalKeys.parse(result);
             renderGlobalKeys();
         });
     }
@@ -169,9 +178,9 @@ public class MainActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             Button disable = button("この受信先を無効化");
-            disable.setOnClickListener(v -> runPm("pm disable " + component, "無効化"));
+            disable.setOnClickListener(v -> runPmToggle(component, true));
             Button enable = button("有効化（戻す）");
-            enable.setOnClickListener(v -> runPm("pm enable " + component, "有効化"));
+            enable.setOnClickListener(v -> runPmToggle(component, false));
             row.addView(disable, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             row.addView(enable, new LinearLayout.LayoutParams(
@@ -180,39 +189,95 @@ public class MainActivity extends Activity {
         }
         globalKeyContainer.addView(text(
                 "※ 無効化すると、その受信先が担当する元のキー動作（アプリ起動や "
-                        + "Play ストア表示）が止まります。現在有効かどうかは表示できません。",
+                        + "Play ストア表示）が止まります。切替を実行すると、実際のコマンド・"
+                        + "出力・状態が変わったかの検証結果をダイアログで表示します。",
                 12, Color.GRAY));
     }
 
-    private void runPm(String command, String label) {
-        AdbManager.get(this).execAsync(command, result -> {
-            if (result == null) {
-                Toast.makeText(this, label + "に失敗（未接続またはタイムアウト）",
-                        Toast.LENGTH_LONG).show();
-            } else {
-                String r = result.trim();
-                Toast.makeText(this, label + "結果: " + (r.isEmpty() ? "(出力なし)" : r),
-                        Toast.LENGTH_LONG).show();
+    /**
+     * 受信コンポーネントの無効化／有効化を実行し、実行後に dumpsys package で
+     * 状態が実際に変わったかを検証して、結果をダイアログで表示する。
+     */
+    private void runPmToggle(final String component, final boolean disable) {
+        final String label = disable ? "無効化" : "有効化";
+        final String command = "pm " + (disable ? "disable " : "enable ") + component;
+        AdbManager mgr = AdbManager.get(this);
+        if (!mgr.isConnected()) {
+            showResultDialog(label + "できませんでした",
+                    "ADB 未接続のため実行できませんでした。\n\n実行予定コマンド:\n" + command);
+            return;
+        }
+        mgr.execMarkedAsync(command, exec -> {
+            if (exec == null) {
+                showResultDialog(label + "に失敗しました",
+                        "ADB 未接続のため実行できませんでした。\n\n実行コマンド:\n" + command);
+                return;
             }
+            String pkg = GlobalKeys.packageOf(component);
+            mgr.execMarkedAsync("dumpsys package " + pkg, dump -> {
+                StringBuilder msg = new StringBuilder();
+                msg.append("実行コマンド:\n").append(command).append("\n\n");
+                msg.append("終了コード: ");
+                if (exec.markerSeen) {
+                    msg.append(exec.exitCode);
+                } else if (exec.timedOut) {
+                    msg.append("不明（タイムアウト。完了を確認できませんでした）");
+                } else {
+                    msg.append("不明（完了マーカー未受信。完了を確認できませんでした）");
+                }
+                msg.append("\n\n出力:\n");
+                msg.append(exec.output.trim().isEmpty() ? "（出力なし）" : exec.output.trim());
+
+                msg.append("\n\n検証（dumpsys package ").append(pkg).append("）:\n");
+                if (dump == null) {
+                    msg.append("検証コマンドを実行できませんでした（未接続）。");
+                } else {
+                    GlobalKeys.VerifyResult vr =
+                            GlobalKeys.verifyDisabled(dump.output, component);
+                    switch (vr.status) {
+                        case DISABLED:
+                            msg.append(disable
+                                    ? "無効化を確認しました（User 0 の disabledComponents に含まれています）。"
+                                    : "まだ無効化されたままです（User 0 の disabledComponents に残っています）。");
+                            break;
+                        case NOT_DISABLED:
+                            msg.append(disable
+                                    ? "状態が変わっていませんでした（User 0 の disabledComponents に対象がありません）。"
+                                    : "有効化を確認しました（User 0 の disabledComponents に含まれていません）。");
+                            break;
+                        default:
+                            msg.append("判定できませんでした。dumpsys の抜粋:\n")
+                                    .append(vr.excerpt.isEmpty() ? "（抜粋なし）" : vr.excerpt);
+                            break;
+                    }
+                    if (!dump.markerSeen) {
+                        msg.append("\n（注: 検証コマンドの完了マーカーが未受信のため、"
+                                + "出力が途中で切れている可能性があります）");
+                    }
+                }
+                showResultDialog(label + "の結果", msg.toString());
+            });
         });
     }
 
-    /** dumpsys window policy の行 "KEYCODE_X=pkg/class,dispatchWhenNonInteractive=false" を抽出。 */
-    static List<String[]> parseGlobalKeys(String content) {
-        List<String[]> out = new ArrayList<>();
-        if (content == null) return out;
-        for (String line : content.split("\n")) {
-            line = line.trim();
-            int eq = line.indexOf('=');
-            if (eq < 0) continue;
-            String key = line.substring(0, eq).trim();
-            if (!key.startsWith("KEYCODE_")) continue;
-            String rest = line.substring(eq + 1);
-            int comma = rest.indexOf(',');
-            String comp = (comma >= 0 ? rest.substring(0, comma) : rest).trim();
-            if (comp.contains("/")) out.add(new String[]{key, comp});
-        }
-        return out;
+    /** 結果表示用ダイアログ。OK を押すまで残り、本文はスクロールできる。 */
+    private void showResultDialog(String title, String message) {
+        if (isFinishing()) return;
+        TextView body = new TextView(this);
+        body.setText(message);
+        body.setTextSize(14);
+        body.setTextColor(Color.LTGRAY);
+        body.setPadding(44, 28, 44, 28);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(body);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(sv)
+                .setPositiveButton("OK", null)
+                .create();
+        dialog.show();
+        android.widget.Button ok = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (ok != null) ok.requestFocus();
     }
 
     // ---------- マッピング ----------

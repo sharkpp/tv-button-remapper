@@ -1,7 +1,9 @@
+import net.sharkpp.android.tvbuttonremapper.GlobalKeys;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbConnection;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbKey;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbMessage;
 import net.sharkpp.android.tvbuttonremapper.adb.GeteventParser;
+import net.sharkpp.android.tvbuttonremapper.adb.MarkedShell;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -43,6 +45,8 @@ public class TestMain {
         testMessage();
         testKey();
         testParser();
+        testMarkedShell();
+        testGlobalKeys();
         testMockServer();
         System.out.println("\nALL TESTS PASSED (" + passed + " checks)");
     }
@@ -170,6 +174,103 @@ public class TestMain {
                 "byte-by-byte feed");
     }
 
+    // ---------- 3.5) マーカー方式シェル ----------
+
+    static void testMarkedShell() {
+        String token = "__TVBR_RC_abc123__";
+        check(MarkedShell.wrapCommand("pm disable a/b", token)
+                .equals("pm disable a/b; echo __TVBR_RC_abc123__$?"), "marker: wrap command");
+        String gen = MarkedShell.newToken();
+        check(gen.startsWith("__TVBR_RC_") && gen.endsWith("__"), "marker: token format");
+
+        // チャンク分割されても検出できる
+        MarkedShell.Accumulator acc = new MarkedShell.Accumulator(token);
+        acc.feed("Component {a/b} new state: dis");
+        check(!acc.isComplete(), "marker: not complete before marker");
+        acc.feed("abled\n__TVBR");
+        check(!acc.isComplete(), "marker: split token not complete");
+        acc.feed("_RC_abc123__0\n");
+        check(acc.isComplete(), "marker: complete");
+        check(acc.exitCode() == 0, "marker: rc 0");
+        check(acc.output().equals("Component {a/b} new state: disabled"),
+                "marker: output excludes marker line");
+
+        // CRLF でもよい
+        MarkedShell.Accumulator acc2 = new MarkedShell.Accumulator(token);
+        acc2.feed("some error\r\n__TVBR_RC_abc123__1\r\n");
+        check(acc2.isComplete() && acc2.exitCode() == 1, "marker: crlf rc1");
+        check(acc2.output().equals("some error"), "marker: crlf output");
+
+        // 改行なしで終わるマーカーは finish() で確定する
+        MarkedShell.Accumulator acc3 = new MarkedShell.Accumulator(token);
+        acc3.feed("out\n__TVBR_RC_abc123__0");
+        check(!acc3.isComplete(), "marker: unterminated not complete yet");
+        acc3.finish();
+        check(acc3.isComplete() && acc3.exitCode() == 0 && acc3.output().equals("out"),
+                "marker: finish completes");
+
+        // 終了コードの数字が途中の段階では確定しない（1 の後に 2 が来て 12 になる等）
+        MarkedShell.Accumulator acc4 = new MarkedShell.Accumulator(token);
+        acc4.feed("__TVBR_RC_abc123__1");
+        check(!acc4.isComplete(), "marker: partial digits not complete");
+        acc4.feed("2\n");
+        check(acc4.isComplete() && acc4.exitCode() == 12, "marker: rc 12");
+    }
+
+    // ---------- 3.6) グローバルキー解析と状態検証 ----------
+
+    static void testGlobalKeys() {
+        String comp = "com.sony.dtv.sonyvendorservice/"
+                + "com.sony.dtv.sonyvendorservice.remotekey.GlobalKeyReceiver";
+        String dump = "  KEYCODE_BUTTON_4=" + comp + ",dispatchWhenNonInteractive=false\n"
+                + "  KEYCODE_BUTTON_8=com.sony.dtv.sonyvendorservice/.remotekey.GlobalKeyReceiver"
+                + ",dispatchWhenNonInteractive=false\n"
+                + "  KEYCODE_TV=com.sony.dtv.tvx/com.sony.dtv.tvx.tvplayer.main.GlobalKeyReceiver"
+                + ",dispatchWhenNonInteractive=false\n"
+                + "  mShowingDream=false\n";
+        List<String[]> keys = GlobalKeys.parse(dump);
+        check(keys.size() == 3, "globalkeys: count=" + keys.size());
+        check(keys.get(0)[1].equals(comp), "globalkeys: full class kept");
+        check(keys.get(1)[1].equals(comp), "globalkeys: relative class expanded");
+        check(GlobalKeys.normalizeComponent("a.b/a.b.C").equals("a.b/a.b.C"),
+                "normalize: full kept");
+        check(GlobalKeys.normalizeComponent("a.b/.C").equals("a.b/a.b.C"),
+                "normalize: dot expanded");
+        check(GlobalKeys.normalizeComponent("a.b/C").equals("a.b/a.b.C"),
+                "normalize: simple name expanded");
+        check(GlobalKeys.packageOf(comp).equals("com.sony.dtv.sonyvendorservice"),
+                "globalkeys: packageOf");
+        check(GlobalKeys.classOf(comp).equals(
+                "com.sony.dtv.sonyvendorservice.remotekey.GlobalKeyReceiver"),
+                "globalkeys: classOf");
+
+        String dumpDisabled = "Packages:\n"
+                + "  Package [com.sony.dtv.sonyvendorservice] (abc):\n"
+                + "    userId=10143\n"
+                + "    User 0: ceDataInode=1 installed=true hidden=false enabled=0\n"
+                + "      gids=[3003]\n"
+                + "      disabledComponents:\n"
+                + "        com.sony.dtv.sonyvendorservice.remotekey.GlobalKeyReceiver\n"
+                + "      enabledComponents:\n"
+                + "        com.sony.dtv.sonyvendorservice.SomeActivity\n";
+        GlobalKeys.VerifyResult vr = GlobalKeys.verifyDisabled(dumpDisabled, comp);
+        check(vr.status == GlobalKeys.Verify.DISABLED, "verify: disabled detected");
+        check(vr.excerpt.contains("GlobalKeyReceiver"), "verify: excerpt has entry");
+
+        String dumpEnabled = "Packages:\n"
+                + "  Package [com.sony.dtv.sonyvendorservice] (abc):\n"
+                + "    User 0: ceDataInode=1 installed=true hidden=false enabled=0\n"
+                + "      enabledComponents:\n"
+                + "        com.sony.dtv.sonyvendorservice.SomeActivity\n";
+        check(GlobalKeys.verifyDisabled(dumpEnabled, comp).status
+                == GlobalKeys.Verify.NOT_DISABLED, "verify: not disabled");
+
+        check(GlobalKeys.verifyDisabled("まったく関係ない出力", comp).status
+                == GlobalKeys.Verify.UNKNOWN, "verify: unknown on garbage");
+        check(GlobalKeys.verifyDisabled(null, comp).status
+                == GlobalKeys.Verify.UNKNOWN, "verify: unknown on null");
+    }
+
     // ---------- 4) モック adbd 統合テスト ----------
 
     static void testMockServer() throws Exception {
@@ -239,6 +340,38 @@ public class TestMain {
                                         .writeTo(out);
                                 new AdbMessage(AdbMessage.A_CLSE, serverStreamId, remote, (byte[]) null)
                                         .writeTo(out);
+                            } else if (dest.contains("echo __TVBR_RC_")) {
+                                // マーカー方式 exec の模擬。末尾 "; echo <token>$?" から
+                                // トークンを取り出し、コマンドに応じた出力＋マーカー行を返す。
+                                String tokenPart = dest.substring(
+                                        dest.lastIndexOf("echo ") + 5, dest.length() - 2);
+                                String body;
+                                int rc;
+                                boolean withMarker = true;
+                                if (dest.contains("pm disable")) {
+                                    body = "Component {com.sony.dtv.sonyvendorservice/"
+                                            + "com.sony.dtv.sonyvendorservice.remotekey."
+                                            + "GlobalKeyReceiver} new state: disabled\n";
+                                    rc = 0;
+                                } else if (dest.contains("failcmd")) {
+                                    body = "java.lang.SecurityException: cannot change state\n";
+                                    rc = 1;
+                                } else if (dest.contains("nomarker")) {
+                                    body = "partial output without marker\n";
+                                    rc = 0;
+                                    withMarker = false;
+                                } else {
+                                    body = "ok\n";
+                                    rc = 0;
+                                }
+                                new AdbMessage(AdbMessage.A_WRTE, serverStreamId, remote, body)
+                                        .writeTo(out);
+                                if (withMarker) {
+                                    new AdbMessage(AdbMessage.A_WRTE, serverStreamId, remote,
+                                            tokenPart + rc + "\n").writeTo(out);
+                                }
+                                new AdbMessage(AdbMessage.A_CLSE, serverStreamId, remote, (byte[]) null)
+                                        .writeTo(out);
                             } else if (dest.startsWith("shell:getevent")) {
                                 String lines = "/dev/input/event4: EV_MSC       MSC_SCAN             000c04e6\n"
                                         + "/dev/input/event4: EV_KEY       01e6                 DOWN\n";
@@ -278,6 +411,24 @@ public class TestMain {
 
         String out = conn.execAndWait("echo hello", 5000);
         check("hello\n".equals(out), "mock: exec echo -> " + String.valueOf(out).trim());
+
+        // マーカー方式 exec: 正常系（終了コード 0、マーカー行は出力に含めない）
+        AdbConnection.ExecResult r1 = conn.execMarked(
+                "pm disable com.sony.dtv.sonyvendorservice/"
+                        + "com.sony.dtv.sonyvendorservice.remotekey.GlobalKeyReceiver", 5000);
+        check(r1.markerSeen && r1.exitCode == 0, "mock: execMarked marker+rc0");
+        check(r1.output.contains("new state: disabled") && !r1.output.contains("__TVBR_RC_"),
+                "mock: execMarked output excludes marker");
+
+        // マーカー方式 exec: 失敗系（終了コード 1 が取れる）
+        AdbConnection.ExecResult r2 = conn.execMarked("failcmd", 5000);
+        check(r2.markerSeen && r2.exitCode == 1, "mock: execMarked rc1");
+        check(r2.output.contains("SecurityException"), "mock: execMarked error output");
+
+        // マーカー方式 exec: マーカーなしで閉じたら成功扱いしない
+        AdbConnection.ExecResult r3 = conn.execMarked("nomarker", 5000);
+        check(!r3.markerSeen && r3.output.contains("partial output"),
+                "mock: execMarked no-marker not success");
 
         CountDownLatch scanLatch = new CountDownLatch(1);
         AtomicReference<String> gotScan = new AtomicReference<>();

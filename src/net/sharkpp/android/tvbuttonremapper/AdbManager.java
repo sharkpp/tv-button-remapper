@@ -44,6 +44,11 @@ public final class AdbManager {
         void onResult(String result);
     }
 
+    public interface MarkedExecCallback {
+        /** result はマーカー方式の実行結果。未接続時は null。 */
+        void onResult(AdbConnection.ExecResult result);
+    }
+
     private static AdbManager instance;
 
     public static synchronized AdbManager get(Context ctx) {
@@ -189,6 +194,24 @@ public final class AdbManager {
             }
             if (cb != null) {
                 final String r = result;
+                mainHandler.post(() -> cb.onResult(r));
+            }
+        });
+    }
+
+    /**
+     * シェルコマンドをマーカー方式で非同期実行する（完了判定と終了コード付き）。
+     * コールバックはメインスレッド。
+     */
+    public void execMarkedAsync(final String command, final MarkedExecCallback cb) {
+        execPool.execute(() -> {
+            final AdbConnection conn = connection;
+            AdbConnection.ExecResult result = null;
+            if (conn != null && conn.isConnected()) {
+                result = conn.execMarked(command, 30000);
+            }
+            if (cb != null) {
+                final AdbConnection.ExecResult r = result;
                 mainHandler.post(() -> cb.onResult(r));
             }
         });

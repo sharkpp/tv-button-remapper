@@ -279,6 +279,69 @@ public final class AdbConnection {
         }
     }
 
+    /** execMarked の結果。 */
+    public static final class ExecResult {
+        /** コマンドの出力（マーカー行を除く）。 */
+        public final String output;
+        /** 終了コード。マーカー未受信なら -1。 */
+        public final int exitCode;
+        /** マーカー行を受信して完了を確認できたか。 */
+        public final boolean markerSeen;
+        /** タイムアウトで打ち切ったか。 */
+        public final boolean timedOut;
+
+        ExecResult(String output, int exitCode, boolean markerSeen, boolean timedOut) {
+            this.output = output == null ? "" : output;
+            this.exitCode = exitCode;
+            this.markerSeen = markerSeen;
+            this.timedOut = timedOut;
+        }
+    }
+
+    /**
+     * コマンドを実行し、末尾に付けたマーカー行（終了コード付き）が
+     * 返ってくるまで出力を読み切ってから完了とする。
+     * ストリームが途中で閉じても、マーカー未受信なら markerSeen=false で
+     * 返し、成功扱いしない。
+     */
+    public ExecResult execMarked(String command, long timeoutMs) {
+        final String token = MarkedShell.newToken();
+        final MarkedShell.Accumulator acc = new MarkedShell.Accumulator(token);
+        final CountDownLatch done = new CountDownLatch(1);
+        Stream st = openStream("shell:" + MarkedShell.wrapCommand(command, token),
+                new StreamListener() {
+                    @Override
+                    public void onData(byte[] data, int off, int len) {
+                        acc.feed(new String(data, off, len, StandardCharsets.UTF_8));
+                        if (acc.isComplete()) done.countDown();
+                    }
+
+                    @Override
+                    public void onClose() {
+                        acc.finish();
+                        done.countDown();
+                    }
+                }, Math.min(timeoutMs, 10000));
+        if (st == null) return new ExecResult("", -1, false, false);
+        boolean finished;
+        try {
+            finished = done.await(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            st.close();
+            return new ExecResult(acc.output(), -1, acc.isComplete(), true);
+        }
+        if (!finished) {
+            st.close();
+            return new ExecResult(acc.output(), -1, false, true);
+        }
+        if (acc.isComplete()) {
+            // マーカー受信済み。ぶら下がったストリームを閉じて後片付けする。
+            st.close();
+        }
+        return new ExecResult(acc.output(), acc.exitCode(), acc.isComplete(), false);
+    }
+
     /** コマンドを1回実行して標準出力（＋標準エラー）を文字列で返す。失敗時は null。 */
     public String execAndWait(String command, long timeoutMs) {
         final StringBuilder sb = new StringBuilder();
