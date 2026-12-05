@@ -1,4 +1,5 @@
 import net.sharkpp.android.tvbuttonremapper.GlobalKeys;
+import net.sharkpp.android.tvbuttonremapper.KeyNames;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbConnection;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbKey;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbMessage;
@@ -47,6 +48,7 @@ public class TestMain {
         testInputEventParser();
         testMarkedShell();
         testGlobalKeys();
+        testKeyNames();
         testMockServer();
         System.out.println("\nALL TESTS PASSED (" + passed + " checks)");
     }
@@ -619,6 +621,41 @@ public class TestMain {
                 "pkgstate: not found on unable-to-find");
         check(nf.excerpt.contains("com.sony.dtv.scrums.action"),
                 "pkgstate: not found excerpt keeps the line");
+    }
+
+    // ---------- キーコード名称 ----------
+
+    static void testKeyNames() {
+        // 実機で確認済みのコード: Netflix = KEY_ASSISTANT (0x247)、
+        // YouTube = KEY_FN_RIGHT_SHIFT (0x1e5)
+        check(KeyNames.defaultName("0247").equals("ASSISTANT"),
+                "keynames: 0247 is ASSISTANT");
+        check(KeyNames.defaultName("01e5").equals("FN_RIGHT_SHIFT"),
+                "keynames: 01e5 is FN_RIGHT_SHIFT");
+        check(KeyNames.defaultName("009e").equals("BACK"),
+                "keynames: 009e is BACK");
+        // 名称表にないコード（Hulu の 0x1e6 など）はコード表記にする
+        check(KeyNames.defaultName("01e6").equals("KEY_01E6"),
+                "keynames: unknown code falls back to KEY_XXXX");
+        check(KeyNames.defaultName("01ed").equals("KEY_01ED"),
+                "keynames: fallback is uppercase hex");
+        check(KeyNames.defaultName("").equals(""), "keynames: empty");
+        check(KeyNames.defaultName(null).equals(""), "keynames: null");
+        check(KeyNames.defaultName("zzzz").equals(""), "keynames: garbage");
+
+        // pm list packages -u の出力判定（hidden の補助判定用）
+        check(GlobalKeys.listOutputContainsPackage(
+                        "package:com.sony.dtv.sonyvendorservice\n",
+                        "com.sony.dtv.sonyvendorservice"),
+                "listpkgs: exact line matches");
+        check(!GlobalKeys.listOutputContainsPackage(
+                        "package:com.sony.dtv.sonyvendorservice2\n",
+                        "com.sony.dtv.sonyvendorservice"),
+                "listpkgs: prefix-only does not match");
+        check(!GlobalKeys.listOutputContainsPackage("", "com.x"),
+                "listpkgs: empty output");
+        check(!GlobalKeys.listOutputContainsPackage(null, "com.x"),
+                "listpkgs: null output");
     }
 
     // ---------- 4) モック adbd 統合テスト ----------

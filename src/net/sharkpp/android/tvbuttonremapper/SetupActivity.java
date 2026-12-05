@@ -240,10 +240,27 @@ public class SetupActivity extends Activity {
         if (!mgr.isConnected()) return;
         if (!statePending.add(pkg)) return;
         mgr.execMarkedAsync("dumpsys package " + pkg, dump -> {
-            statePending.remove(pkg);
             GlobalKeys.PackageState st = dump == null
                     ? GlobalKeys.PackageState.UNKNOWN
                     : GlobalKeys.verifyPackageState(dump.output).status;
+            if (st == GlobalKeys.PackageState.NOT_FOUND) {
+                // hidden なパッケージは dumpsys package で見つからない
+                // ことがある。その場合は `pm list packages -u` で実在を
+                // 確認し、見えるなら HIDDEN とみなす（戻す手段を失わない
+                // ため、NOT_FOUND のままにはしない）。
+                mgr.execMarkedAsync("pm list packages -u " + pkg, list -> {
+                    statePending.remove(pkg);
+                    GlobalKeys.PackageState st2 = list != null
+                            && GlobalKeys.listOutputContainsPackage(list.output, pkg)
+                            ? GlobalKeys.PackageState.HIDDEN
+                            : GlobalKeys.PackageState.NOT_FOUND;
+                    packageStates.put(pkg, st2);
+                    renderGlobalKeys();
+                    evaluateCompletion();
+                });
+                return;
+            }
+            statePending.remove(pkg);
             packageStates.put(pkg, st);
             renderGlobalKeys();
             evaluateCompletion();
@@ -370,7 +387,8 @@ public class SetupActivity extends Activity {
             return;
         }
         if (!disable) {
-            execAndVerify(pkg, GlobalKeys.enableCommand(pkg), label, "", refreshState);
+            execAndVerify(pkg, GlobalKeys.enableCommand(pkg), label, "", "",
+                    refreshState);
             return;
         }
         mgr.execMarkedAsync(GlobalKeys.hideCommand(pkg), exec -> {
@@ -385,12 +403,17 @@ public class SetupActivity extends Activity {
                         ? new GlobalKeys.PackageStateResult(
                                 GlobalKeys.PackageState.UNKNOWN, -1, "")
                         : GlobalKeys.verifyPackageState(dump.output);
-                if (GlobalKeys.isDisabledLike(vr.status)) {
+                if (GlobalKeys.isDisabledLike(vr.status)
+                        || vr.status == GlobalKeys.PackageState.NOT_FOUND) {
+                    // NOT_FOUND は「hide されて dumpsys から見えなくなった」
+                    // 場合を含むため、hide の成功として扱う（最終的な状態は
+                    // ダイアログを閉じた後の再取得で pm list -u も使って判定する）
                     showToggleResult(pkg, label, GlobalKeys.hideCommand(pkg), exec, vr,
-                            "hide方式", refreshState);
+                            "hide方式", "", refreshState);
                 } else {
                     // hide が効かなかったので従来方式にフォールバック
                     execAndVerify(pkg, GlobalKeys.disableUserCommand(pkg), label,
+                            "disable-user方式（フォールバック）",
                             "hide方式では状態が変わらなかったため、"
                                     + "disable-user方式にフォールバックしました。",
                             refreshState);
@@ -400,7 +423,8 @@ public class SetupActivity extends Activity {
     }
 
     private void execAndVerify(final String pkg, final String command, final String label,
-                                 final String note, final Runnable refreshState) {
+                                 final String methodLabel, final String detailNote,
+                                 final Runnable refreshState) {
         AdbManager mgr = AdbManager.get(this);
         mgr.execMarkedAsync(command, exec -> {
             if (exec == null) {
@@ -415,7 +439,8 @@ public class SetupActivity extends Activity {
                         ? new GlobalKeys.PackageStateResult(
                                 GlobalKeys.PackageState.UNKNOWN, -1, "")
                         : GlobalKeys.verifyPackageState(dump.output);
-                showToggleResult(pkg, label, command, exec, vr, note, refreshState);
+                showToggleResult(pkg, label, command, exec, vr, methodLabel, detailNote,
+                        refreshState);
             });
         });
     }
@@ -423,16 +448,24 @@ public class SetupActivity extends Activity {
     private void showToggleResult(String pkg, String label, String command,
                                   AdbConnection.ExecResult exec,
                                   GlobalKeys.PackageStateResult vr,
-                                  String note, Runnable refreshState) {
+                                  String methodLabel, String detailNote,
+                                  Runnable refreshState) {
         boolean disable = "無効化".equals(label);
         boolean ok;
         String shortMsg;
+        // 通常モードでも「どの方式で、どういう状態になったか」が分かるよう、
+        // 要約に方式と状態を含める（トースト対策の成否判定に必要）。
         switch (vr.status) {
             case DISABLED_USER:
+                ok = disable;
+                shortMsg = disable
+                        ? "無効化できました（" + methodLabel + "：ユーザー無効化）"
+                        : "まだ無効化されたままです。";
+                break;
             case HIDDEN:
                 ok = disable;
                 shortMsg = disable
-                        ? "無効化できました。"
+                        ? "無効化できました（hide方式：パッケージを非表示にしました）"
                         : "まだ無効化されたままです。";
                 break;
             case ENABLED_OR_DEFAULT:
@@ -442,8 +475,11 @@ public class SetupActivity extends Activity {
                         : "有効化できました。";
                 break;
             case NOT_FOUND:
-                ok = false;
-                shortMsg = "パッケージが見つかりませんでした。";
+                // 無効化の直後に限っては「hide されて見えなくなった」成功扱い
+                ok = disable;
+                shortMsg = disable
+                        ? "無効化できました（hide方式：パッケージが非表示になりました）"
+                        : "パッケージが見つかりませんでした。";
                 break;
             default:
                 ok = false;
@@ -452,7 +488,9 @@ public class SetupActivity extends Activity {
         }
 
         StringBuilder detail = new StringBuilder();
-        if (note != null && !note.isEmpty()) detail.append(note).append("\n\n");
+        if (detailNote != null && !detailNote.isEmpty()) {
+            detail.append(detailNote).append("\n\n");
+        }
         detail.append("対象パッケージ:\n").append(pkg).append("\n\n");
         detail.append("実行コマンド:\n").append(command).append("\n\n");
         detail.append("終了コード: ");

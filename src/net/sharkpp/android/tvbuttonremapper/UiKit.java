@@ -69,6 +69,7 @@ public final class UiKit {
         menu.setText("≡ メニュー");
         menu.setTextSize(16);
         menu.setAllCaps(false);
+        styleButton(act, menu);
         menu.setOnClickListener(v -> showMenu(act));
         bar.addView(menu);
         return bar;
@@ -168,11 +169,48 @@ public final class UiKit {
         b.setText(s);
         b.setTextSize(16);
         b.setAllCaps(false);
+        styleButton(ctx, b);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, 6, 0, 6);
         b.setLayoutParams(lp);
         return b;
+    }
+
+    /**
+     * ボタンの見た目を統一し、フォーカス状態をはっきり分かるようにする。
+     * 通常時: 濃いグレー地に白文字。フォーカス時／押下時: アクセント色の
+     * 地に黒文字＋白い枠線（テレビの標準ボタンはフォーカスが見にくいため）。
+     */
+    public static void styleButton(Context ctx, Button b) {
+        float d = ctx.getResources().getDisplayMetrics().density;
+        android.graphics.drawable.StateListDrawable sld =
+                new android.graphics.drawable.StateListDrawable();
+        sld.addState(new int[]{android.R.attr.state_focused},
+                roundedRect(ACCENT, Color.WHITE, d));
+        sld.addState(new int[]{android.R.attr.state_pressed},
+                roundedRect(ACCENT, Color.WHITE, d));
+        sld.addState(new int[]{},
+                roundedRect(Color.rgb(52, 52, 60), Color.rgb(130, 130, 140), d));
+        b.setBackground(sld);
+        b.setTextColor(new android.content.res.ColorStateList(
+                new int[][]{
+                        {android.R.attr.state_focused},
+                        {android.R.attr.state_pressed},
+                        {}},
+                new int[]{Color.BLACK, Color.BLACK, Color.WHITE}));
+        b.setFocusable(true);
+        b.setPadding((int) (16 * d), (int) (10 * d), (int) (16 * d), (int) (10 * d));
+    }
+
+    private static android.graphics.drawable.GradientDrawable roundedRect(
+            int fill, int stroke, float density) {
+        android.graphics.drawable.GradientDrawable g =
+                new android.graphics.drawable.GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(10 * density);
+        g.setStroke((int) (2 * density), stroke);
+        return g;
     }
 
     /** 割当先アプリの表示名を返す（未インストール等は pkg 名や注記）。 */

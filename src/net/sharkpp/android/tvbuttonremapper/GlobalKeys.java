@@ -107,6 +107,22 @@ public final class GlobalKeys {
         return "pm unhide " + pkg + "; pm enable --user 0 " + pkg;
     }
 
+    /**
+     * `pm list packages -u <pkg>` の出力に、対象パッケージの行
+     * （"package:<pkg>"）が含まれるか。
+     * hidden なパッケージは dumpsys package で見つからないことがあるため、
+     * 「dumpsys では見つからないが pm list -u では見える」場合を
+     * HIDDEN とみなすための補助判定に使う。
+     */
+    public static boolean listOutputContainsPackage(String output, String pkg) {
+        if (output == null || pkg == null) return false;
+        String want = "package:" + pkg;
+        for (String raw : output.split("\n")) {
+            if (raw.trim().equals(want)) return true;
+        }
+        return false;
+    }
+
     public static String packageOf(String component) {
         if (component == null) return "";
         int slash = component.indexOf('/');

@@ -45,7 +45,7 @@ public class LearnActivity extends Activity {
                 return;
             }
             done = true;
-            onCaptured(scan);
+            onCaptured(scan, keyCode);
         });
     };
 
@@ -103,7 +103,7 @@ public class LearnActivity extends Activity {
         super.onBackPressed();
     }
 
-    private void onCaptured(String scan) {
+    private void onCaptured(String scan, String keyCode) {
         List<Mapping> list = MappingStore.load(this);
         for (Mapping m : list) {
             if (m.scan.equals(scan)) {
@@ -111,7 +111,8 @@ public class LearnActivity extends Activity {
                 return;
             }
         }
-        list.add(new Mapping(scan, "", ""));
+        // デフォルトの名称はキーコードの名称（KeyNames 参照）
+        list.add(new Mapping(scan, KeyNames.defaultName(keyCode), "", keyCode));
         MappingStore.save(this, list);
         openEdit(scan);
     }

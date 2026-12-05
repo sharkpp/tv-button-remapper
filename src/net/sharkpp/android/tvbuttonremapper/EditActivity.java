@@ -26,6 +26,7 @@ public class EditActivity extends Activity {
     private static final int REQ_PICK_APP = 1001;
 
     private String scan;
+    private String keyCode = "";
     private String selectedPkg = "";
     private EditText nameEdit;
     private TextView pkgView;
@@ -41,7 +42,10 @@ public class EditActivity extends Activity {
         for (Mapping m : MappingStore.load(this)) {
             if (m.scan.equals(scan)) { current = m; break; }
         }
-        if (current != null) selectedPkg = current.pkg;
+        if (current != null) {
+            selectedPkg = current.pkg;
+            keyCode = current.keyCode;
+        }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -53,7 +57,13 @@ public class EditActivity extends Activity {
             root.addView(UiKit.text(this, "スキャンコード: " + scan, 15, Color.LTGRAY));
         }
 
-        root.addView(UiKit.text(this, "名前", 16, UiKit.ACCENT));
+        LinearLayout nameLabelRow = new LinearLayout(this);
+        nameLabelRow.setOrientation(LinearLayout.HORIZONTAL);
+        nameLabelRow.setGravity(android.view.Gravity.BOTTOM);
+        nameLabelRow.addView(UiKit.text(this, "ボタンの名前", 16, UiKit.ACCENT));
+        nameLabelRow.addView(UiKit.text(this,
+                "（割り当てたボタンを識別するための名前）", 12, Color.GRAY));
+        root.addView(nameLabelRow);
         nameEdit = new EditText(this);
         nameEdit.setSingleLine(true);
         nameEdit.setTextSize(18);
@@ -61,6 +71,20 @@ public class EditActivity extends Activity {
         nameEdit.setHint("例: Hulu");
         nameEdit.setHintTextColor(Color.GRAY);
         if (current != null) nameEdit.setText(current.name);
+        // 名前欄からフォーカスが離れたら IME（入力パレット）を消す。
+        // そのままだとパレットが画面に残って邪魔になるため。
+        nameEdit.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) hideIme();
+        });
+        nameEdit.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        nameEdit.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                hideIme();
+                nameEdit.clearFocus();
+                return true;
+            }
+            return false;
+        });
         root.addView(nameEdit);
 
         root.addView(UiKit.text(this, "割当先アプリ", 16, UiKit.ACCENT));
@@ -77,17 +101,18 @@ public class EditActivity extends Activity {
 
         Button pick = UiKit.button(this, "アプリを選ぶ");
         pick.setOnClickListener(v -> {
+            hideIme();
             Intent it = new Intent(this, AppPickerActivity.class);
             startActivityForResult(it, REQ_PICK_APP);
         });
         root.addView(pick);
 
         Button save = UiKit.button(this, "保存");
-        save.setOnClickListener(v -> { save(); finish(); });
+        save.setOnClickListener(v -> { hideIme(); save(); finish(); });
         root.addView(save);
 
         Button delete = UiKit.button(this, "このキーを削除");
-        delete.setOnClickListener(v -> { delete(); finish(); });
+        delete.setOnClickListener(v -> { hideIme(); delete(); finish(); });
         root.addView(delete);
 
         ScrollView sv = new ScrollView(this);
@@ -121,9 +146,13 @@ public class EditActivity extends Activity {
             selectedPkg = data.getStringExtra("package");
             if (selectedPkg == null) selectedPkg = "";
             updatePkgView();
-            // 名前欄が空欄のときは、選んだアプリの名前を自動で設定する
-            if (nameEdit.getText().toString().trim().isEmpty()
-                    && !selectedPkg.isEmpty()) {
+            // 名前欄が空欄のとき、または学習時のデフォルト名（キーコード名）
+            // のままのときは、選んだアプリの名前を自動で設定する
+            String currentName = nameEdit.getText().toString().trim();
+            boolean untouched = currentName.isEmpty()
+                    || (!keyCode.isEmpty()
+                            && currentName.equals(KeyNames.defaultName(keyCode)));
+            if (untouched && !selectedPkg.isEmpty()) {
                 String label = data.getStringExtra("label");
                 if (label == null || label.isEmpty()) {
                     label = UiKit.appLabel(this, selectedPkg);
@@ -145,7 +174,8 @@ public class EditActivity extends Activity {
             }
         }
         if (!found) {
-            list.add(new Mapping(scan, nameEdit.getText().toString().trim(), selectedPkg));
+            list.add(new Mapping(scan, nameEdit.getText().toString().trim(),
+                    selectedPkg, keyCode));
         }
         MappingStore.save(this, list);
         Toast.makeText(this, "保存しました", Toast.LENGTH_SHORT).show();
@@ -158,5 +188,18 @@ public class EditActivity extends Activity {
         }
         MappingStore.save(this, list);
         Toast.makeText(this, "削除しました", Toast.LENGTH_SHORT).show();
+    }
+
+    /** IME（入力パレット）を消す。 */
+    private void hideIme() {
+        try {
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager)
+                            getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null && nameEdit != null) {
+                imm.hideSoftInputFromWindow(nameEdit.getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {
+        }
     }
 }

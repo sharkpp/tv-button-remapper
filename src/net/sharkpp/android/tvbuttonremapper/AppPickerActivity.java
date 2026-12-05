@@ -98,14 +98,6 @@ public class AppPickerActivity extends Activity {
     }
 
     private Button rowButton(String s) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setTextSize(16);
-        b.setAllCaps(false);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 6, 0, 6);
-        b.setLayoutParams(lp);
-        return b;
+        return UiKit.button(this, s);
     }
 }

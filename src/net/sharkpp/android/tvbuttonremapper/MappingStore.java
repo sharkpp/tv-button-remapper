@@ -41,7 +41,8 @@ public final class MappingStore {
             Mapping m = list.get(i);
             sb.append("{\"scan\":\"").append(esc(m.scan))
               .append("\",\"name\":\"").append(esc(m.name))
-              .append("\",\"package\":\"").append(esc(m.pkg)).append("\"}");
+              .append("\",\"package\":\"").append(esc(m.pkg))
+              .append("\",\"keycode\":\"").append(esc(m.keyCode)).append("\"}");
             if (i < list.size() - 1) sb.append(",");
             sb.append("\n");
         }
@@ -64,6 +65,7 @@ public final class MappingStore {
             m.scan = jsonString(obj, "scan");
             m.name = jsonString(obj, "name");
             m.pkg = jsonString(obj, "package");
+            m.keyCode = jsonString(obj, "keycode");
             if (!m.scan.isEmpty()) out.add(m);
             i = end + 1;
         }

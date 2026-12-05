@@ -179,6 +179,14 @@ public class MainActivity extends Activity implements UiKit.MenuHost {
         it.addCategory(Intent.CATEGORY_OPENABLE);
         it.setType("application/json");
         it.putExtra(Intent.EXTRA_TITLE, EXPORT_FILE_NAME);
+        // この TV にはファイル選択画面（DocumentsUI）を扱えるアプリが
+        // 無いことがある。その場合は例外にならずシステムのトースト
+        // （「これを実行できるアプリケーションがありません」）だけが
+        // 出ることがあるため、起動前にハンドラの有無を判定する。
+        if (it.resolveActivity(getPackageManager()) == null) {
+            exportToFallbackFile();
+            return;
+        }
         try {
             startActivityForResult(it, REQ_EXPORT);
         } catch (ActivityNotFoundException e) {
@@ -191,6 +199,10 @@ public class MainActivity extends Activity implements UiKit.MenuHost {
         Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         it.addCategory(Intent.CATEGORY_OPENABLE);
         it.setType("*/*");
+        if (it.resolveActivity(getPackageManager()) == null) {
+            importFromFallbackFile();
+            return;
+        }
         try {
             startActivityForResult(it, REQ_IMPORT);
         } catch (ActivityNotFoundException e) {
@@ -213,7 +225,9 @@ public class MainActivity extends Activity implements UiKit.MenuHost {
                     .getBytes(StandardCharsets.UTF_8));
             out.close();
             UiKit.showResult(this, "エクスポートしました",
-                    "設定を書き出しました。", "保存先: " + f.getAbsolutePath());
+                    "設定を書き出しました。\n保存先: " + f.getAbsolutePath(),
+                    "ファイル選択画面を使えるアプリが無いため、アプリ専用"
+                            + "フォルダに書き出しました。");
         } catch (Exception e) {
             UiKit.showResult(this, "エクスポートに失敗",
                     "書き出しに失敗しました。", String.valueOf(e));
@@ -226,8 +240,12 @@ public class MainActivity extends Activity implements UiKit.MenuHost {
         File f = dir == null ? null : new File(dir, EXPORT_FILE_NAME);
         if (f == null || !f.exists()) {
             UiKit.showResult(this, "インポートできません",
-                    "インポートできるファイルが見つかりませんでした。",
-                    f == null ? "" : "探した場所: " + f.getAbsolutePath());
+                    "インポートできるファイルが見つかりませんでした。\n"
+                            + (f == null ? "" : f.getAbsolutePath()
+                                    + " にファイルを置いてから、もう一度"
+                                    + "インポートしてください。"),
+                    "ファイル選択画面を使えるアプリが無いため、アプリ専用"
+                            + "フォルダのファイルを探しました。");
             return;
         }
         try {
