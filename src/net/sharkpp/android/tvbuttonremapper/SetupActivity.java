@@ -98,6 +98,9 @@ public class SetupActivity extends Activity {
         root.addView(step1View);
         step1Detail = UiKit.text(this, "", 14, Color.LTGRAY);
         root.addView(step1Detail);
+        Button devBtn = UiKit.button(this, "開発者向けオプションを開く");
+        devBtn.setOnClickListener(v -> openDevelopmentSettings());
+        root.addView(devBtn);
 
         // ---- ステップ2: 受信コンポーネント無効化 ----
         step2View = UiKit.text(this, "", 20, Color.WHITE);
@@ -135,6 +138,25 @@ public class SetupActivity extends Activity {
 
         updateStep1(AdbManager.get(this).state());
         updateStep2View();
+    }
+
+    /** 開発者向けオプション画面を開く（PC を使わず TV 上で設定するため）。 */
+    private void openDevelopmentSettings() {
+        android.content.Intent dev = new android.content.Intent(
+                android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+        if (dev.resolveActivity(getPackageManager()) != null) {
+            startActivity(dev);
+            return;
+        }
+        android.content.Intent settings = new android.content.Intent(
+                android.provider.Settings.ACTION_SETTINGS);
+        if (settings.resolveActivity(getPackageManager()) != null) {
+            startActivity(settings);
+            return;
+        }
+        UiKit.showResult(this, "設定画面を開けませんでした",
+                "システム設定画面を開けませんでした。テレビの設定から"
+                        + "「開発者向けオプション」を開いてください。", "");
     }
 
     private TextView powerView;
@@ -190,9 +212,15 @@ public class SetupActivity extends Activity {
             } else {
                 s = "未接続です。接続は自動で繰り返し試行されます。\n\n"
                         + "初回セットアップ:\n"
-                        + "1. PC から `adb tcpip 5555` を実行して adbd を TCP モードにする\n"
-                        + "2. このアプリが接続を試みたら、テレビ画面に出る\n"
-                        + "   「USB デバッグを許可しますか？」ダイアログで許可する";
+                        + "1. 下のボタンから開発者向けオプションを開き、"
+                        + "USB デバッグを有効にする\n"
+                        + "2. 開発者向けオプションに「ネットワークデバッグ」が"
+                        + "あれば ON にする（これで PC は不要です）。\n"
+                        + "   無い場合のみ、PC から `adb tcpip 5555` を実行して"
+                        + " adbd を TCP モードにする\n"
+                        + "3. このアプリが接続を試みたら、テレビ画面に出る\n"
+                        + "   「USB デバッグを許可しますか？」ダイアログで"
+                        + "「常に許可する」にチェックして許可する";
             }
             if (Settings.debugMode(this)) {
                 s += "\n\n［接続統計］" + AdbManager.get(this).debugStatsText();

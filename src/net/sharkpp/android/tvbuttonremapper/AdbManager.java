@@ -133,14 +133,21 @@ public final class AdbManager {
         loopThread.start();
     }
 
-    /** 許可待ち（公開鍵認証が必要だった）場合の再試行間隔。ダイアログの連続表示を防ぐ。 */
-    private static final long AUTH_RETRY_DELAY_MS = 10 * 60_000;
+    /** 許可待ち（公開鍵認証が必要だった）場合の再試行間隔の初期値と上限。 */
+    private static final long AUTH_RETRY_INITIAL_MS = 2 * 60_000;
+    private static final long AUTH_RETRY_MAX_MS = 10 * 60_000;
+    /** 接続拒否（ポートが閉じている）がこの時間続いたら TCP モード解除の案内を出す。 */
+    private static final long REFUSED_GUIDANCE_AFTER_MS = 60_000;
+
+    private long authBackoffMs = AUTH_RETRY_INITIAL_MS;
+    private long refusedSinceMs = 0;
 
     private void connectionLoop() {
         long backoffMs = 1000;
         while (running) {
             AdbConnection conn = null;
             long sleepMs = backoffMs;
+            boolean keepDetail = false;
             try {
                 setState(State.CONNECTING, HOST + ":" + PORT + " へ接続中…");
                 AdbKey key = AdbKeyStore.load(appCtx);
@@ -148,6 +155,8 @@ public final class AdbManager {
                 connection = conn;
                 conn.connect();
                 backoffMs = 1000;
+                authBackoffMs = AUTH_RETRY_INITIAL_MS;
+                refusedSinceMs = 0;
                 recordConnected();
                 setState(State.CONNECTED, "接続済み: " + conn.deviceBanner());
                 Log.i(TAG, "connected: " + conn.deviceBanner());
@@ -155,20 +164,49 @@ public final class AdbManager {
                 conn.awaitDisconnected();
                 recordDisconnected();
                 Log.i(TAG, "disconnected");
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // Error 系も含めて捕捉し、ループ自体が静かに死なないようにする
+                // （「一度切断されたらずっと未接続のまま」対策）。
                 Log.w(TAG, "connect failed: " + e);
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
                 if (conn != null && conn.authUsedPublicKey()) {
                     // TV 側に鍵が登録されていない（許可ダイアログ待ちのまま
                     // タイムアウトした等）。短い間隔で再試行すると、そのたびに
-                    // 許可ダイアログが出てしまうため、再試行は約10分おきに絞る。
+                    // 許可ダイアログが出てしまうため、間隔を段階的に空ける
+                    // （2分 → 4分 → … → 最大10分。接続できたら初期値に戻る）。
                     recordAuthRequired();
-                    sleepMs = AUTH_RETRY_DELAY_MS;
+                    sleepMs = authBackoffMs;
+                    authBackoffMs = Math.min(authBackoffMs * 2, AUTH_RETRY_MAX_MS);
                     backoffMs = 1000;
+                    keepDetail = true;
                     setState(State.DISCONNECTED,
                             "USBデバッグの許可待ち: ダイアログが出たら"
                                     + "「常に許可する」にチェックして許可してください"
-                                    + "（再試行は約10分おきです）");
+                                    + "（再試行間隔 約" + (sleepMs / 60000) + "分）");
+                } else if (e instanceof java.net.ConnectException) {
+                    // ポートが閉じている = adbd が TCP モードでない。
+                    // テレビの再起動や adbd の再起動で TCP モードが解除されると
+                    // この状態になり、アプリ側からは再有効化できない。
+                    long now = System.currentTimeMillis();
+                    if (refusedSinceMs == 0) refusedSinceMs = now;
+                    if (now - refusedSinceMs >= REFUSED_GUIDANCE_AFTER_MS) {
+                        keepDetail = true;
+                        setState(State.DISCONNECTED,
+                                "接続できません: adbd の TCP モードが解除された"
+                                        + "可能性があります（テレビの再起動など）。"
+                                        + "開発者向けオプションに「ネットワーク"
+                                        + "デバッグ」があれば ON にしてください。"
+                                        + "無い場合は PC から adb tcpip 5555 の"
+                                        + "再実行が必要です（自動で再試行は続けます）");
+                    } else {
+                        setState(State.DISCONNECTED,
+                                "接続失敗: " + e.getMessage());
+                    }
                 } else {
+                    refusedSinceMs = 0;
                     setState(State.DISCONNECTED, "接続失敗: " + e.getMessage()
                             + "（adb tcpip 5555 と鍵許可を確認してください）");
                 }
@@ -177,7 +215,7 @@ public final class AdbManager {
                 if (connection == conn) connection = null;
             }
             if (!running) break;
-            if (sleepMs == backoffMs) {
+            if (!keepDetail) {
                 setState(State.DISCONNECTED, "再接続待ち (" + (sleepMs / 1000) + "秒)…");
             }
             try {

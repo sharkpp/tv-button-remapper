@@ -15,9 +15,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
- * 画面共通 UI: ヘッダー（アプリ名＋アプリ ID＋ハンバーガーメニュー）、
+ * 画面共通 UI: ヘッダー（アプリ名＋画面名＋ハンバーガーメニュー）、
  * テキスト／ボタンの生成、結果ダイアログ。
- * アプリ ID（applicationId）はデバッグモードに関係なく常に表示する。
  * 細かい情報（診断・コマンド・出力など）はデバッグモードのときだけ出す。
  */
 public final class UiKit {
@@ -41,7 +40,7 @@ public final class UiKit {
     // ---------- ヘッダーとメニュー ----------
 
     /**
-     * ヘッダー行を作る。左にアプリ名・画面名・アプリ ID、
+     * ヘッダー行を作る。左にアプリ名・画面名、
      * 右にハンバーガーメニューボタンを置く。
      */
     public static LinearLayout header(final Activity act, String screenTitle) {
@@ -58,7 +57,7 @@ public final class UiKit {
         title.setTextColor(Color.WHITE);
         left.addView(title);
         TextView sub = new TextView(act);
-        sub.setText(screenTitle + "　|　" + act.getPackageName());
+        sub.setText(screenTitle);
         sub.setTextSize(13);
         sub.setTextColor(Color.GRAY);
         left.addView(sub);
