@@ -124,7 +124,9 @@ public class MainActivity extends Activity implements UiKit.MenuHost {
 
     private void updateConnView(AdbManager.State state) {
         if (diagView != null) {
-            diagView.setText("［診断］" + AdbManager.get(this).inputDiagnosticsText());
+            AdbManager mgr = AdbManager.get(this);
+            diagView.setText("［診断］" + mgr.inputDiagnosticsText()
+                    + "\n［接続統計］" + mgr.debugStatsText());
         }
         if (connView == null) return;
         switch (state) {

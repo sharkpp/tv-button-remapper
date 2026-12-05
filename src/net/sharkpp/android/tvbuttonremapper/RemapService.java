@@ -48,9 +48,41 @@ public class RemapService extends Service {
         }
     }
 
+    /** ハートビート間隔。プロセスが終了させられてもこのアラームで復活を試みる。 */
+    private static final long HEARTBEAT_MS = 15 * 60_000;
+    /** タスク終了時の復活アラームまでの遅延。 */
+    private static final long REVIVE_AFTER_TASK_REMOVED_MS = 10_000;
+
+    /**
+     * 復活アラームを予約する（同じ PendingIntent で上書きされるため多重化しない）。
+     * アラームが発火すると ReviveReceiver がサービス開始を試みる。
+     * プロセスが生きていれば onStartCommand が次のハートビートを予約し直す。
+     */
+    public static void scheduleRevive(Context ctx, long delayMs) {
+        try {
+            android.app.AlarmManager am = (android.app.AlarmManager)
+                    ctx.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            Intent it = new Intent(ctx, ReviveReceiver.class);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+            PendingIntent pi = PendingIntent.getBroadcast(ctx, 0, it, flags);
+            long at = android.os.SystemClock.elapsedRealtime() + delayMs;
+            if (Build.VERSION.SDK_INT >= 23) {
+                am.setAndAllowWhileIdle(
+                        android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
+            } else {
+                am.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "failed to schedule revive alarm", e);
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
+        AdbManager.recordServiceStart(this);
         createChannel();
         startForeground(NOTIFICATION_ID, buildNotification(AdbManager.State.DISCONNECTED));
         AdbManager mgr = AdbManager.get(this);
@@ -62,7 +94,15 @@ public class RemapService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         AdbManager.get(this).start();
+        scheduleRevive(this, HEARTBEAT_MS);
         return START_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // アプリがタスクから外されても常駐を続けるため、復活を予約する
+        scheduleRevive(this, REVIVE_AFTER_TASK_REMOVED_MS);
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override

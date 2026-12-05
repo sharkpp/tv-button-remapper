@@ -797,6 +797,8 @@ public class TestMain {
         conn.connectStreams(clientIn, clientToServer);
         check(conn.isConnected(), "mock: connected");
         check(conn.deviceBanner().contains("ro.product.name=mock"), "mock: banner");
+        // モックは署名を1回拒否して公開鍵の流れに入るため、記録が残るはず
+        check(conn.authUsedPublicKey(), "mock: public-key auth path recorded");
 
         String out = conn.execAndWait("echo hello", 5000);
         check("hello\n".equals(out), "mock: exec echo -> " + String.valueOf(out).trim());

@@ -72,6 +72,7 @@ public class SetupActivity extends Activity {
         AdbManager.get(this).addStateListener(stateListener);
         AdbManager mgr = AdbManager.get(this);
         updateStep1(mgr.state());
+        updatePowerView();
         if (mgr.isConnected() && globalKeys == null && !fetchingKeys) {
             fetchGlobalKeys();
         }
@@ -114,12 +115,63 @@ public class SetupActivity extends Activity {
         doneContainer.setOrientation(LinearLayout.VERTICAL);
         root.addView(doneContainer);
 
+        // ---- 推奨設定（任意）: 省電力の対象外 ----
+        root.addView(UiKit.text(this, "■ 推奨設定（任意）", 18, UiKit.ACCENT));
+        root.addView(UiKit.text(this,
+                "テレビの省電力機能でこのアプリが終了させられると、"
+                        + "サービスキーが効かなくなります。省電力の対象外に"
+                        + "しておくと安定します。",
+                14, Color.LTGRAY));
+        powerView = UiKit.text(this, "", 15, Color.LTGRAY);
+        root.addView(powerView);
+        Button powerBtn = UiKit.button(this, "省電力の対象外にする（システム設定を開く）");
+        powerBtn.setOnClickListener(v -> openPowerSettings());
+        root.addView(powerBtn);
+        updatePowerView();
+
         ScrollView sv = new ScrollView(this);
         sv.addView(root);
         setContentView(sv);
 
         updateStep1(AdbManager.get(this).state());
         updateStep2View();
+    }
+
+    private TextView powerView;
+
+    /** 省電力の対象外かどうかを表示する。 */
+    private void updatePowerView() {
+        if (powerView == null) return;
+        android.os.PowerManager pm = (android.os.PowerManager)
+                getSystemService(POWER_SERVICE);
+        boolean ignoring = pm != null
+                && pm.isIgnoringBatteryOptimizations(getPackageName());
+        powerView.setText(ignoring
+                ? "現在の状態: 省電力の対象外です ✓"
+                : "現在の状態: 省電力の対象になっている可能性があります");
+        powerView.setTextColor(ignoring ? UiKit.GREEN : UiKit.YELLOW);
+    }
+
+    /** 省電力の対象外リクエスト画面を開く。開けなければアプリ情報画面へ。 */
+    private void openPowerSettings() {
+        android.content.Intent req = new android.content.Intent(
+                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+        req.setData(android.net.Uri.parse("package:" + getPackageName()));
+        if (req.resolveActivity(getPackageManager()) != null) {
+            startActivity(req);
+            return;
+        }
+        android.content.Intent details = new android.content.Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        details.setData(android.net.Uri.parse("package:" + getPackageName()));
+        if (details.resolveActivity(getPackageManager()) != null) {
+            startActivity(details);
+            return;
+        }
+        UiKit.showResult(this, "設定画面を開けませんでした",
+                "システム設定画面を開けませんでした。テレビの設定 → アプリ → "
+                        + "TV Button Remapper から、省電力（バッテリー）の制限を"
+                        + "外せるか確認してください。", "");
     }
 
     // ---------- ステップ表示と完了判定 ----------
@@ -130,17 +182,22 @@ public class SetupActivity extends Activity {
         step1View.setText((connected ? "✓" : "✗") + " 1. ADB接続");
         step1View.setTextColor(connected ? UiKit.GREEN : UiKit.RED);
         if (step1Detail != null) {
+            String s;
             if (connected) {
-                step1Detail.setText("接続済みです。");
+                s = "接続済みです。";
             } else if (state == AdbManager.State.CONNECTING) {
-                step1Detail.setText("接続中です…");
+                s = "接続中です…";
             } else {
-                step1Detail.setText("未接続です。接続は自動で繰り返し試行されます。\n\n"
+                s = "未接続です。接続は自動で繰り返し試行されます。\n\n"
                         + "初回セットアップ:\n"
                         + "1. PC から `adb tcpip 5555` を実行して adbd を TCP モードにする\n"
                         + "2. このアプリが接続を試みたら、テレビ画面に出る\n"
-                        + "   「USB デバッグを許可しますか？」ダイアログで許可する");
+                        + "   「USB デバッグを許可しますか？」ダイアログで許可する";
             }
+            if (Settings.debugMode(this)) {
+                s += "\n\n［接続統計］" + AdbManager.get(this).debugStatsText();
+            }
+            step1Detail.setText(s);
         }
     }
 

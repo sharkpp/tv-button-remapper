@@ -91,6 +91,13 @@ public final class AdbConnection {
     private volatile boolean connected = false;
     private final CountDownLatch disconnectLatch = new CountDownLatch(1);
     private String deviceBanner = "";
+    /**
+     * ハンドシェイクで署名が受け付けられず、公開鍵を送る流れになったか。
+     * true の場合、TV 側に鍵が登録されていない（許可ダイアログ待ち、
+     * または許可されずに終わった）ことを意味する。再接続の間隔を空ける
+     * 判断に使う（ダイアログの連続表示を防ぐ）。
+     */
+    private volatile boolean authUsedPublicKey = false;
 
     public AdbConnection(String host, int port, AdbKey key, Listener listener) {
         this.host = host;
@@ -107,13 +114,21 @@ public final class AdbConnection {
         return deviceBanner;
     }
 
+    /** ハンドシェイクで公開鍵を送る流れになったか（接続失敗後でも参照できる）。 */
+    public boolean authUsedPublicKey() {
+        return authUsedPublicKey;
+    }
+
     /** 接続＋ハンドシェイク。成功するとリーダースレッドを開始する。 */
     public void connect() throws Exception {
         Socket s = new Socket();
         s.connect(new InetSocketAddress(host, port), 5000);
         s.setTcpNoDelay(true);
         socket = s;
-        s.setSoTimeout(15000); // ハンドシェイク中のみタイムアウト
+        // ハンドシェイク中のみタイムアウト。公開鍵の許可ダイアログが
+        // 出た場合に、ユーザーがリモコンで許可するまでの猶予を持たせる
+        // ため 60 秒にしている（15 秒では短くて許可が間に合わない）。
+        s.setSoTimeout(60000);
         try {
             handshake(s.getInputStream(), s.getOutputStream());
         } catch (Exception e) {
@@ -157,6 +172,7 @@ public final class AdbConnection {
                             authed = true;
                         } else {
                             // 署名が受け付けられなかった → 公開鍵を送る
+                            authUsedPublicKey = true;
                             String pub = key.publicKeyString();
                             send(new AdbMessage(AdbMessage.A_AUTH,
                                     AdbMessage.AUTH_RSAPUBLICKEY, 0,

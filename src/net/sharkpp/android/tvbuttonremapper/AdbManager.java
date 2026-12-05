@@ -133,10 +133,14 @@ public final class AdbManager {
         loopThread.start();
     }
 
+    /** 許可待ち（公開鍵認証が必要だった）場合の再試行間隔。ダイアログの連続表示を防ぐ。 */
+    private static final long AUTH_RETRY_DELAY_MS = 10 * 60_000;
+
     private void connectionLoop() {
         long backoffMs = 1000;
         while (running) {
             AdbConnection conn = null;
+            long sleepMs = backoffMs;
             try {
                 setState(State.CONNECTING, HOST + ":" + PORT + " へ接続中…");
                 AdbKey key = AdbKeyStore.load(appCtx);
@@ -144,23 +148,40 @@ public final class AdbManager {
                 connection = conn;
                 conn.connect();
                 backoffMs = 1000;
+                recordConnected();
                 setState(State.CONNECTED, "接続済み: " + conn.deviceBanner());
                 Log.i(TAG, "connected: " + conn.deviceBanner());
                 openInputStream(conn);
                 conn.awaitDisconnected();
+                recordDisconnected();
                 Log.i(TAG, "disconnected");
             } catch (Exception e) {
                 Log.w(TAG, "connect failed: " + e);
-                setState(State.DISCONNECTED, "接続失敗: " + e.getMessage()
-                        + "（adb tcpip 5555 と鍵許可を確認してください）");
+                if (conn != null && conn.authUsedPublicKey()) {
+                    // TV 側に鍵が登録されていない（許可ダイアログ待ちのまま
+                    // タイムアウトした等）。短い間隔で再試行すると、そのたびに
+                    // 許可ダイアログが出てしまうため、再試行は約10分おきに絞る。
+                    recordAuthRequired();
+                    sleepMs = AUTH_RETRY_DELAY_MS;
+                    backoffMs = 1000;
+                    setState(State.DISCONNECTED,
+                            "USBデバッグの許可待ち: ダイアログが出たら"
+                                    + "「常に許可する」にチェックして許可してください"
+                                    + "（再試行は約10分おきです）");
+                } else {
+                    setState(State.DISCONNECTED, "接続失敗: " + e.getMessage()
+                            + "（adb tcpip 5555 と鍵許可を確認してください）");
+                }
             } finally {
                 if (conn != null) conn.close();
                 if (connection == conn) connection = null;
             }
             if (!running) break;
-            setState(State.DISCONNECTED, "再接続待ち (" + (backoffMs / 1000) + "秒)…");
+            if (sleepMs == backoffMs) {
+                setState(State.DISCONNECTED, "再接続待ち (" + (sleepMs / 1000) + "秒)…");
+            }
             try {
-                Thread.sleep(backoffMs);
+                Thread.sleep(sleepMs);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -168,6 +189,63 @@ public final class AdbManager {
             backoffMs = Math.min(backoffMs * 2, 30000);
         }
         setState(State.DISCONNECTED, "停止中");
+    }
+
+    // ---- 接続統計（プロセスが終了させられても残るよう永続化する） ----
+
+    private static final String STATS_PREFS = "conn_stats";
+
+    private android.content.SharedPreferences statsPrefs() {
+        return appCtx.getSharedPreferences(STATS_PREFS, Context.MODE_PRIVATE);
+    }
+
+    /** サービスの開始回数を数える（RemapService.onCreate から呼ぶ）。 */
+    public static void recordServiceStart(Context ctx) {
+        android.content.SharedPreferences p =
+                ctx.getSharedPreferences(STATS_PREFS, Context.MODE_PRIVATE);
+        p.edit().putLong("service_starts", p.getLong("service_starts", 0) + 1)
+                .putLong("last_service_start_at", System.currentTimeMillis())
+                .apply();
+    }
+
+    private void recordConnected() {
+        android.content.SharedPreferences p = statsPrefs();
+        p.edit().putLong("connects", p.getLong("connects", 0) + 1)
+                .putLong("last_connected_at", System.currentTimeMillis())
+                .apply();
+    }
+
+    private void recordDisconnected() {
+        android.content.SharedPreferences p = statsPrefs();
+        p.edit().putLong("disconnects", p.getLong("disconnects", 0) + 1)
+                .putLong("last_disconnected_at", System.currentTimeMillis())
+                .apply();
+    }
+
+    private void recordAuthRequired() {
+        statsPrefs().edit()
+                .putLong("last_auth_required_at", System.currentTimeMillis())
+                .apply();
+    }
+
+    /** デバッグ表示用の接続統計テキスト。 */
+    public String debugStatsText() {
+        android.content.SharedPreferences p = statsPrefs();
+        StringBuilder sb = new StringBuilder();
+        sb.append("サービス開始 ").append(p.getLong("service_starts", 0)).append(" 回");
+        sb.append(" / 接続 ").append(p.getLong("connects", 0)).append(" 回");
+        sb.append(" / 切断 ").append(p.getLong("disconnects", 0)).append(" 回");
+        sb.append("\n最終サービス開始: ").append(fmtTime(p.getLong("last_service_start_at", 0)));
+        sb.append("\n最終接続: ").append(fmtTime(p.getLong("last_connected_at", 0)));
+        sb.append("\n最終切断: ").append(fmtTime(p.getLong("last_disconnected_at", 0)));
+        sb.append("\n最終の許可待ち: ").append(fmtTime(p.getLong("last_auth_required_at", 0)));
+        return sb.toString();
+    }
+
+    private static String fmtTime(long epochMs) {
+        if (epochMs <= 0) return "（無し）";
+        return new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.JAPAN)
+                .format(new java.util.Date(epochMs));
     }
 
     /**

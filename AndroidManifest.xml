@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="net.sharkpp.android.tvbuttonremapper"
-    android:versionCode="9"
-    android:versionName="3.1">
+    android:versionCode="10"
+    android:versionName="3.2">
 
     <uses-sdk
         android:minSdkVersion="23"
@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 割当先アプリ一覧・表示名解決のため（Android 11+ のパッケージ可視性対策） -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- 省電力の対象外リクエスト（セットアップ画面の推奨設定用） -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <uses-feature
         android:name="android.software.leanback"
@@ -66,5 +68,8 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <receiver
+            android:name=".ReviveReceiver"
+            android:exported="false" />
     </application>
 </manifest>
