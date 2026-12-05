@@ -69,6 +69,11 @@ public class SetupActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (pendingHuntResult != null) {
+            String[] r = pendingHuntResult;
+            pendingHuntResult = null;
+            UiKit.showResult(this, r[0], r[1], r[2]);
+        }
         AdbManager.get(this).addStateListener(stateListener);
         AdbManager mgr = AdbManager.get(this);
         updateStep1(mgr.state());
@@ -132,6 +137,14 @@ public class SetupActivity extends Activity {
         root.addView(powerBtn);
         updatePowerView();
 
+        // ---- デバッグ: トーストの発生元調査 ----
+        if (Settings.debugMode(this)) {
+            Button huntBtn = UiKit.button(this,
+                    "【デバッグ】トーストの発生元を調べる");
+            huntBtn.setOnClickListener(v -> startToastHunt());
+            root.addView(huntBtn);
+        }
+
         ScrollView sv = new ScrollView(this);
         sv.addView(root);
         setContentView(sv);
@@ -157,6 +170,126 @@ public class SetupActivity extends Activity {
         UiKit.showResult(this, "設定画面を開けませんでした",
                 "システム設定画面を開けませんでした。テレビの設定から"
                         + "「開発者向けオプション」を開いてください。", "");
+    }
+
+    // ---------- トースト発生元調査（デバッグ） ----------
+
+    private android.app.AlertDialog huntProgress;
+    private String[] pendingHuntResult;
+
+    private void startToastHunt() {
+        if (!AdbManager.get(this).isConnected()) {
+            UiKit.showResult(this, "調べられません",
+                    "ADB 未接続のため調査できません。", "");
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("トーストの発生元調査")
+                .setMessage("OK を押すと15秒間調査します。その間にサービス"
+                        + "ボタンを押して、トーストを表示させてください。")
+                .setPositiveButton("OK", (d, w) -> runToastHunt())
+                .setNegativeButton("キャンセル", null)
+                .show();
+    }
+
+    /** execMarkedAsync を同期的に待つ（調査スレッド用）。失敗時は null。 */
+    private AdbConnection.ExecResult execSync(String command, long timeoutMs) {
+        final java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        final AdbConnection.ExecResult[] box = new AdbConnection.ExecResult[1];
+        AdbManager.get(this).execMarkedAsync(command, r -> {
+            box[0] = r;
+            latch.countDown();
+        });
+        try {
+            latch.await(timeoutMs + 10000, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        return box[0];
+    }
+
+    private void runToastHunt() {
+        huntProgress = new android.app.AlertDialog.Builder(this)
+                .setTitle("調査中…")
+                .setMessage("サービスボタンを押して、トーストを表示させてください。")
+                .setCancelable(false)
+                .show();
+        new Thread(() -> {
+            java.util.LinkedHashSet<Integer> uids = new java.util.LinkedHashSet<>();
+            execSync("logcat -c", 5000);
+            long end = System.currentTimeMillis() + 15000;
+            while (System.currentTimeMillis() < end) {
+                AdbConnection.ExecResult r = execSync("dumpsys window windows", 8000);
+                if (r != null) {
+                    uids.addAll(ToastHunt.findToastOwnerUids(r.output));
+                }
+                try {
+                    Thread.sleep(250);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+            AdbConnection.ExecResult pkgs = execSync("pm list packages -U", 10000);
+            AdbConnection.ExecResult logs =
+                    execSync("logcat -d | grep -i toast | tail -30", 10000);
+
+            StringBuilder detail = new StringBuilder();
+            detail.append("sonyvendorservice の現在の状態: ")
+                    .append(huntStateLabel(
+                            packageStates.get("com.sony.dtv.sonyvendorservice")))
+                    .append("\n");
+            String shortMsg;
+            if (uids.isEmpty()) {
+                shortMsg = "トーストを捕捉できませんでした。もう一度試してください。";
+            } else {
+                for (int uid : uids) {
+                    String names = pkgs == null ? ""
+                            : ToastHunt.packagesForUid(pkgs.output, uid);
+                    detail.append("トースト所有者: uid ").append(uid);
+                    if (!names.isEmpty()) detail.append(" = ").append(names);
+                    detail.append("\n");
+                }
+                shortMsg = uids.contains(1000)
+                        ? "トーストはシステム（uid 1000）が出しています。"
+                        : "トーストの発生元が分かりました（詳細を見てください）。";
+            }
+            detail.append("\nlogcat の toast 関連行:\n")
+                    .append(logs == null || logs.output.trim().isEmpty()
+                            ? "（なし）" : logs.output.trim());
+            final String sm = shortMsg;
+            final String dt = detail.toString();
+            runOnUiThread(() -> {
+                if (huntProgress != null) {
+                    huntProgress.dismiss();
+                    huntProgress = null;
+                }
+                try {
+                    UiKit.showResult(this, "トースト発生元 調査結果", sm, dt);
+                } catch (Exception e) {
+                    // 割当先アプリが前面に出ていてダイアログを出せない場合は、
+                    // この画面に戻ったときに表示する
+                    pendingHuntResult = new String[]{"トースト発生元 調査結果", sm, dt};
+                }
+            });
+        }, "toast-hunt").start();
+    }
+
+    private String huntStateLabel(GlobalKeys.PackageState st) {
+        if (st == null) return "未取得";
+        switch (st) {
+            case ENABLED_OR_DEFAULT:
+                return "有効";
+            case DISABLED_USER:
+                return "無効（ユーザー無効化）";
+            case HIDDEN:
+                return "無効（非表示）";
+            case NOT_FOUND:
+                return "パッケージが見つかりません";
+            default:
+                return "不明";
+        }
     }
 
     private TextView powerView;

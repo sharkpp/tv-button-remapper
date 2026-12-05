@@ -34,6 +34,25 @@ X90J のサービスボタンは、Android のキーコードでは大半が同�
 マッピングはアプリ内部ストレージ（`filesDir/mappings.json`）に保存します。
 v1 の「別デーモンスクリプト＋ファイルブリッジ」構成は v2 で廃止しました。
 
+### v3.5 での変更
+
+hide 方式に切り替えても「アプリが無効に設定されているため、使用
+できません」トーストが相変わらず出る、という報告を受けた調査版。
+推測で対策を重ねる代わりに、発生元を実機で特定する機能を入れた。
+
+- **トースト発生元調査（デバッグモード時のみ）**: セットアップ画面に
+  「【デバッグ】トーストの発生元を調べる」ボタンを追加。OK を押すと
+  15 秒間、`dumpsys window windows` を繰り返し取得し、Toast
+  ウィンドウの所有者 uid（mOwnerUid）を捕捉する。トーストの表示
+  ウィンドウは出した側のプロセスが作るため、uid から発生元の
+  パッケージを逆引きできる（`pm list packages -U` で解決）。
+  あわせて sonyvendorservice の現在の状態と、logcat の toast 関連行も
+  レポートに含める。パース処理は純粋クラス `ToastHunt` に切り出し
+  単体テスト対象にした
+- なお、このトースト文字列は自アプリのものではない（自アプリの
+  トーストは「保存しました」「削除しました」のみ）ことをコード上で
+  確認済み
+
 ### v3.4 での変更
 
 実機情報を受けた案内文の修正版。X90J の開発者向けオプションには
@@ -466,6 +485,7 @@ ADB 層の単体テスト（JVM のみで実行可能）:
 javac -encoding UTF-8 -d /tmp/adbtest \
   src/net/sharkpp/android/tvbuttonremapper/GlobalKeys.java \
   src/net/sharkpp/android/tvbuttonremapper/KeyNames.java \
+  src/net/sharkpp/android/tvbuttonremapper/ToastHunt.java \
   $(find src -path '*adb*' -name '*.java') test/TestMain.java
 java -cp /tmp/adbtest TestMain
 ```

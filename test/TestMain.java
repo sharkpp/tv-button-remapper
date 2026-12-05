@@ -1,5 +1,6 @@
 import net.sharkpp.android.tvbuttonremapper.GlobalKeys;
 import net.sharkpp.android.tvbuttonremapper.KeyNames;
+import net.sharkpp.android.tvbuttonremapper.ToastHunt;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbConnection;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbKey;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbMessage;
@@ -49,6 +50,7 @@ public class TestMain {
         testMarkedShell();
         testGlobalKeys();
         testKeyNames();
+        testToastHunt();
         testMockServer();
         System.out.println("\nALL TESTS PASSED (" + passed + " checks)");
     }
@@ -656,6 +658,41 @@ public class TestMain {
                 "listpkgs: empty output");
         check(!GlobalKeys.listOutputContainsPackage(null, "com.x"),
                 "listpkgs: null output");
+    }
+
+    // ---------- トースト発生元調査 ----------
+
+    static void testToastHunt() {
+        String dump =
+                "Window #0 Window{aaa u0 com.example.app/com.example.app.MainActivity}:\n"
+                + "  mDisplayId=0 rootTaskId=1\n"
+                + "  mOwnerUid=10123 mShowToOwnerOnly=false\n"
+                + "Window #1 Window{bbb u0 Toast}:\n"
+                + "  mDisplayId=0 rootTaskId=0\n"
+                + "  mOwnerUid=1000 mShowToOwnerOnly=true\n"
+                + "Window #2 Window{ccc u0 Toast}:\n"
+                + "  mOwnerUid=10150 mShowToOwnerOnly=false\n";
+        java.util.List<Integer> uids = ToastHunt.findToastOwnerUids(dump);
+        check(uids.size() == 2 && uids.get(0) == 1000 && uids.get(1) == 10150,
+                "toasthunt: only toast window uids, in order");
+        check(ToastHunt.findToastOwnerUids("").isEmpty(), "toasthunt: empty");
+        check(ToastHunt.findToastOwnerUids(null).isEmpty(), "toasthunt: null");
+        // Toast ブロック以外の mOwnerUid は拾わない
+        check(ToastHunt.findToastOwnerUids(
+                "Window #0 Window{x u0 com.a/.A}:\n  mOwnerUid=1000\n").isEmpty(),
+                "toasthunt: non-toast window ignored");
+
+        String list = "package:com.a uid:1000\n"
+                + "package:com.b uid:10123\n"
+                + "package:com.c uid:1000\n";
+        check(ToastHunt.packagesForUid(list, 1000).equals("com.a, com.c"),
+                "toasthunt: shared uid returns all packages");
+        check(ToastHunt.packagesForUid(list, 10123).equals("com.b"),
+                "toasthunt: single package");
+        check(ToastHunt.packagesForUid(list, 9999).equals(""),
+                "toasthunt: unknown uid");
+        check(ToastHunt.packagesForUid(null, 1000).equals(""),
+                "toasthunt: null list");
     }
 
     // ---------- 4) モック adbd 統合テスト ----------
