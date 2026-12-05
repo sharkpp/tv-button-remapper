@@ -79,6 +79,8 @@ public final class AdbManager {
     private volatile long inputEventCount = 0;
     /** 最後に受信したスキャンコード（無ければ null）。 */
     private volatile String lastScanCode = null;
+    /** 現在の入力ストリームのパーサ（レコード長・先頭バイトの診断用）。 */
+    private volatile InputEventParser inputParser;
 
     private AdbManager(Context ctx) {
         this.appCtx = ctx;
@@ -179,6 +181,7 @@ public final class AdbManager {
      */
     private void openInputStream(final AdbConnection conn) {
         final InputEventParser parser = new InputEventParser();
+        inputParser = parser;
         inputBytes = 0;
         inputStatus = "開始中";
         AdbConnection.Stream st = conn.openStream(
@@ -241,7 +244,7 @@ public final class AdbManager {
         return lastScanCode;
     }
 
-    /** メイン画面・学習画面にそのまま出せる1〜2行の診断テキスト。 */
+    /** メイン画面・学習画面にそのまま出せる診断テキスト。 */
     public String inputDiagnosticsText() {
         StringBuilder sb = new StringBuilder();
         sb.append("入力ストリーム: ").append(inputStatus);
@@ -249,6 +252,13 @@ public final class AdbManager {
         sb.append(" / 検出 ").append(inputEventCount).append(" 件");
         sb.append("\n最終スキャン: ")
                 .append(lastScanCode == null ? "（まだ無し）" : lastScanCode);
+        InputEventParser p = inputParser;
+        int stride = p == null ? 0 : p.detectedStride();
+        sb.append("\nレコード長: ")
+                .append(stride == 0 ? "未確定" : stride + " バイト");
+        String headHex = p == null ? "" : p.firstBytesHex();
+        sb.append("\n先頭32バイト: ")
+                .append(headHex.isEmpty() ? "（まだ無し）" : headHex);
         return sb.toString();
     }
 

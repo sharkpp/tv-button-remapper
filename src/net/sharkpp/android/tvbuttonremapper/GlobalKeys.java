@@ -94,7 +94,7 @@ public final class GlobalKeys {
     }
 
     /** パッケージの User 0 における有効状態の判定結果。 */
-    public enum PackageState { DISABLED_USER, ENABLED_OR_DEFAULT, UNKNOWN }
+    public enum PackageState { DISABLED_USER, ENABLED_OR_DEFAULT, NOT_FOUND, UNKNOWN }
 
     public static final class PackageStateResult {
         public final PackageState status;
@@ -119,11 +119,27 @@ public final class GlobalKeys {
      * （0=DEFAULT, 1=ENABLED, 2=DISABLED, 3=DISABLED_USER）。
      * - DISABLED_USER: enabled=3（pm disable-user で無効化された状態）
      * - ENABLED_OR_DEFAULT: enabled=0 または 1
-     * - UNKNOWN: User 0 の enabled 行が見つからない、または想定外の値
+     * - NOT_FOUND: 出力が空、または "Unable to find package" を含む
+     *   （グローバルキー表が実在しないパッケージを指しているケース。
+     *   X90J では com.sony.dtv.scrums.action がこれに当たった）
+     * - UNKNOWN: 出力はあるが User 0 の enabled 行が見つからない、
+     *   または想定外の値（パースできなかったケース）
+     * 引数が null の場合は「実行自体できなかった」可能性と区別できないため
+     * UNKNOWN のままにする（呼び出し側でも null は UNKNOWN として扱う）。
      */
     public static PackageStateResult verifyPackageState(String dumpsys) {
-        if (dumpsys == null || dumpsys.isEmpty()) {
+        if (dumpsys == null) {
             return new PackageStateResult(PackageState.UNKNOWN, -1, "");
+        }
+        if (dumpsys.trim().isEmpty()) {
+            return new PackageStateResult(PackageState.NOT_FOUND, -1, "");
+        }
+        int ufp = dumpsys.indexOf("Unable to find package");
+        if (ufp >= 0) {
+            int end = dumpsys.indexOf('\n', ufp);
+            String line = (end >= 0 ? dumpsys.substring(ufp, end)
+                    : dumpsys.substring(ufp)).trim();
+            return new PackageStateResult(PackageState.NOT_FOUND, -1, line);
         }
         for (String raw : dumpsys.split("\n")) {
             String line = raw.replace("\r", "");

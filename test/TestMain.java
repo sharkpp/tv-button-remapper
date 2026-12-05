@@ -144,18 +144,39 @@ public class TestMain {
 
     // ---------- 3) input_event バイナリパーサ ----------
 
-    /** input_event レコード（arm64: 24バイト、リトルエンディアン）を組み立てる。 */
+    // フィクスチャのタイムスタンプは現実的な値にする。全部 0 だと誤った
+    // ストライドでも type 位置が 0（EV_SYN）に見えてしまい、自動判別の
+    // テストにならないため。
+    static final int FIX_SEC = 1700000123;
+    static final int FIX_USEC = 456789;
+
+    static void putLe(byte[] r, int off, int value, int bytes) {
+        for (int i = 0; i < bytes; i++) r[off + i] = (byte) (value >> (8 * i));
+    }
+
+    /** input_event レコード（64ビット: 24バイト、リトルエンディアン）を組み立てる。 */
     static byte[] evRecord(int type, int code, int value) {
-        byte[] r = new byte[InputEventParser.RECORD_SIZE];
-        // sec(8) + usec(8) は 0 でよい（パーサは見ない）
-        r[16] = (byte) type;
-        r[17] = (byte) (type >> 8);
-        r[18] = (byte) code;
-        r[19] = (byte) (code >> 8);
-        r[20] = (byte) value;
-        r[21] = (byte) (value >> 8);
-        r[22] = (byte) (value >> 16);
-        r[23] = (byte) (value >> 24);
+        byte[] r = new byte[InputEventParser.STRIDE_24];
+        // timeval は 8 バイトずつだが、値は int の範囲なので下位4バイトのみ
+        // （putLe に 8 を渡すと int シフトが 32 で折り返して壊れるため分ける）
+        putLe(r, 0, FIX_SEC, 4);
+        putLe(r, 4, 0, 4);
+        putLe(r, 8, FIX_USEC, 4);
+        putLe(r, 12, 0, 4);
+        putLe(r, 16, type, 2);
+        putLe(r, 18, code, 2);
+        putLe(r, 20, value, 4);
+        return r;
+    }
+
+    /** input_event レコード（32ビット compat: 16バイト、リトルエンディアン）を組み立てる。 */
+    static byte[] evRecord16(int type, int code, int value) {
+        byte[] r = new byte[InputEventParser.STRIDE_16];
+        putLe(r, 0, FIX_SEC, 4);
+        putLe(r, 4, FIX_USEC, 4);
+        putLe(r, 8, type, 2);
+        putLe(r, 10, code, 2);
+        putLe(r, 12, value, 4);
         return r;
     }
 
@@ -187,74 +208,229 @@ public class TestMain {
                 evRecord(0, 0, 0)); // EV_SYN
     }
 
-    static void testInputEventParser() {
-        List<String> events = new ArrayList<>();
-        InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+    /** 16バイト形式の Netflix フレーム。 */
+    static byte[] netflixFrame16() {
+        return concat(
+                evRecord16(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c0547),
+                evRecord16(InputEventParser.EV_KEY, 583, 1),
+                evRecord16(0, 0, 0)); // EV_SYN
+    }
 
-        // Netflix: スキャン単独では発火せず、DOWN と対で発火する
-        InputEventParser p = new InputEventParser();
-        byte[] scanOnly = evRecord(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c0547);
-        p.feed(scanOnly, 0, scanOnly.length, sink);
-        check(events.isEmpty(), "binev: no event on scan alone");
-        byte[] down = evRecord(InputEventParser.EV_KEY, 583, 1);
-        p.feed(down, 0, down.length, sink);
-        check(events.size() == 1 && events.get(0).equals("000c0547/0247"),
-                "binev: Netflix DOWN pairs with scan -> " + events);
+    /** 16バイト形式の Hulu フレーム。 */
+    static byte[] huluFrame16() {
+        return concat(
+                evRecord16(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c04e6),
+                evRecord16(InputEventParser.EV_KEY, 0x01e6, 1),
+                evRecord16(0, 0, 0)); // EV_SYN
+    }
+
+    static void testInputEventParser() {
+        // ---- 24バイト形式（64ビット） ----
+
+        // Netflix: スキャン単独では発火せず、DOWN と対で発火する。
+        // レコード長は判別が済むまで未確定（0）。
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] scanOnly = evRecord(InputEventParser.EV_MSC,
+                    InputEventParser.MSC_SCAN, 0x000c0547);
+            p.feed(scanOnly, 0, scanOnly.length, sink);
+            check(events.isEmpty(), "binev24: no event on scan alone");
+            check(p.detectedStride() == 0, "binev24: stride undetermined on 1 record");
+            byte[] rest = concat(evRecord(InputEventParser.EV_KEY, 583, 1), evRecord(0, 0, 0));
+            p.feed(rest, 0, rest.length, sink);
+            check(events.size() == 1 && events.get(0).equals("000c0547/0247"),
+                    "binev24: Netflix DOWN pairs with scan -> " + events);
+            check(p.detectedStride() == InputEventParser.STRIDE_24,
+                    "binev24: locked to 24");
+        }
 
         // UP（value=0）と長押しリピート（value=2）は無視される
-        InputEventParser p2 = new InputEventParser();
-        byte[] upFrame = concat(
-                evRecord(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c04e6),
-                evRecord(InputEventParser.EV_KEY, 0x01e6, 0),
-                evRecord(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c04e6),
-                evRecord(InputEventParser.EV_KEY, 0x01e6, 2));
-        p2.feed(upFrame, 0, upFrame.length, sink);
-        check(events.size() == 1, "binev: UP and autorepeat ignored");
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] upFrame = concat(
+                    evRecord(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c04e6),
+                    evRecord(InputEventParser.EV_KEY, 0x01e6, 0),
+                    evRecord(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c04e6),
+                    evRecord(InputEventParser.EV_KEY, 0x01e6, 2));
+            p.feed(upFrame, 0, upFrame.length, sink);
+            check(events.isEmpty(), "binev24: UP and autorepeat ignored");
+        }
 
-        // スキャンの無い DOWN は無視される
-        InputEventParser p3 = new InputEventParser();
-        p3.feed(down, 0, down.length, sink);
-        check(events.size() == 1, "binev: DOWN without scan ignored");
+        // スキャンの無い DOWN は無視される（ロック後に単独 DOWN を流す）
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] hulu = huluFrame();
+            p.feed(hulu, 0, hulu.length, sink);
+            check(events.size() == 1, "binev24: hulu frame fires once");
+            byte[] bareDown = concat(evRecord(InputEventParser.EV_KEY, 583, 1), evRecord(0, 0, 0));
+            p.feed(bareDown, 0, bareDown.length, sink);
+            check(events.size() == 1, "binev24: DOWN without scan ignored");
+        }
 
         // MSC_SCAN 以外の EV_MSC は pending scan にならない
-        InputEventParser p4 = new InputEventParser();
-        byte[] otherMsc = concat(evRecord(InputEventParser.EV_MSC, 0x00, 0x000c0547), down);
-        p4.feed(otherMsc, 0, otherMsc.length, sink);
-        check(events.size() == 1, "binev: non-MSC_SCAN ignored");
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] otherMsc = concat(
+                    evRecord(InputEventParser.EV_MSC, 0x00, 0x000c0547),
+                    evRecord(InputEventParser.EV_KEY, 583, 1),
+                    evRecord(0, 0, 0));
+            p.feed(otherMsc, 0, otherMsc.length, sink);
+            check(events.isEmpty(), "binev24: non-MSC_SCAN ignored");
+        }
 
         // Hulu フレーム一括フィード
-        InputEventParser p5 = new InputEventParser();
-        byte[] hulu = huluFrame();
-        p5.feed(hulu, 0, hulu.length, sink);
-        check(events.size() == 2 && events.get(1).equals("000c04e6/01e6"),
-                "binev: Hulu frame -> " + events);
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] hulu = huluFrame();
+            p.feed(hulu, 0, hulu.length, sink);
+            check(events.size() == 1 && events.get(0).equals("000c04e6/01e6"),
+                    "binev24: Hulu frame -> " + events);
+        }
 
         // チャンク境界がレコード境界と一致しない（7バイトずつ）でも解析できる
-        InputEventParser p6 = new InputEventParser();
-        byte[] two = concat(netflixFrame(), huluFrame());
-        for (int i = 0; i < two.length; i += 7) {
-            p6.feed(two, i, Math.min(7, two.length - i), sink);
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] two = concat(netflixFrame(), huluFrame());
+            for (int i = 0; i < two.length; i += 7) {
+                p.feed(two, i, Math.min(7, two.length - i), sink);
+            }
+            check(events.size() == 2
+                    && events.get(0).equals("000c0547/0247")
+                    && events.get(1).equals("000c04e6/01e6"),
+                    "binev24: 7-byte chunked feed -> " + events);
+            check(p.detectedStride() == InputEventParser.STRIDE_24,
+                    "binev24: chunked feed locked to 24");
         }
-        check(events.size() == 4
-                && events.get(2).equals("000c0547/0247")
-                && events.get(3).equals("000c04e6/01e6"),
-                "binev: 7-byte chunked feed -> " + events);
 
         // 1バイトずつでも解析できる
-        InputEventParser p7 = new InputEventParser();
-        byte[] nf = netflixFrame();
-        for (int i = 0; i < nf.length; i++) {
-            p7.feed(nf, i, 1, sink);
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] nf = netflixFrame();
+            for (int i = 0; i < nf.length; i++) {
+                p.feed(nf, i, 1, sink);
+            }
+            check(events.size() == 1 && events.get(0).equals("000c0547/0247"),
+                    "binev24: byte-by-byte feed");
         }
-        check(events.size() == 5 && events.get(4).equals("000c0547/0247"),
-                "binev: byte-by-byte feed");
 
         // オフセット付きフィード（大きなバッファの一部）でも正しく読む
-        InputEventParser p8 = new InputEventParser();
-        byte[] padded = concat(new byte[]{9, 9, 9}, huluFrame(), new byte[]{7});
-        p8.feed(padded, 3, huluFrame().length, sink);
-        check(events.size() == 6 && events.get(5).equals("000c04e6/01e6"),
-                "binev: offset feed");
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] padded = concat(new byte[]{9, 9, 9}, huluFrame(), new byte[]{7});
+            p.feed(padded, 3, huluFrame().length, sink);
+            check(events.size() == 1 && events.get(0).equals("000c04e6/01e6"),
+                    "binev24: offset feed");
+        }
+
+        // 先頭バイトダンプ（24バイト形式の Netflix 先頭レコード）
+        {
+            InputEventParser p = new InputEventParser();
+            InputEventParser.Sink sink = (scan, keyCode) -> { };
+            byte[] nf = netflixFrame();
+            p.feed(nf, 0, nf.length, sink);
+            check(p.firstBytesHex().startsWith(
+                    "7b f1 53 65 00 00 00 00 55 f8 06 00 00 00 00 00"
+                            + " 04 00 04 00 47 05 0c 00"),
+                    "binev24: first bytes hex -> " + p.firstBytesHex());
+        }
+
+        // ---- 16バイト形式（32ビット compat） ----
+
+        // Netflix フレームで 16 にロックして検出できる
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] nf = netflixFrame16();
+            p.feed(nf, 0, nf.length, sink);
+            check(events.size() == 1 && events.get(0).equals("000c0547/0247"),
+                    "binev16: Netflix frame -> " + events);
+            check(p.detectedStride() == InputEventParser.STRIDE_16,
+                    "binev16: locked to 16");
+        }
+
+        // Hulu フレーム（16バイト）も検出できる
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] hulu = huluFrame16();
+            p.feed(hulu, 0, hulu.length, sink);
+            check(events.size() == 1 && events.get(0).equals("000c04e6/01e6"),
+                    "binev16: Hulu frame -> " + events);
+        }
+
+        // 16バイト形式を1バイトずつ流しても判別・検出できる
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] nf = netflixFrame16();
+            for (int i = 0; i < nf.length; i++) {
+                p.feed(nf, i, 1, sink);
+            }
+            check(events.size() == 1 && events.get(0).equals("000c0547/0247"),
+                    "binev16: byte-by-byte feed");
+            check(p.detectedStride() == InputEventParser.STRIDE_16,
+                    "binev16: byte-by-byte locked to 16");
+        }
+
+        // 16バイト形式を7バイトずつ流しても壊れない（2フレーム連続）
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] two = concat(netflixFrame16(), huluFrame16());
+            for (int i = 0; i < two.length; i += 7) {
+                p.feed(two, i, Math.min(7, two.length - i), sink);
+            }
+            check(events.size() == 2
+                    && events.get(0).equals("000c0547/0247")
+                    && events.get(1).equals("000c04e6/01e6"),
+                    "binev16: 7-byte chunked feed -> " + events);
+        }
+
+        // 16バイト形式でも UP は無視される
+        {
+            List<String> events = new ArrayList<>();
+            InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+            InputEventParser p = new InputEventParser();
+            byte[] upFrame = concat(
+                    evRecord16(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c04e6),
+                    evRecord16(InputEventParser.EV_KEY, 0x01e6, 0),
+                    evRecord16(0, 0, 0));
+            p.feed(upFrame, 0, upFrame.length, sink);
+            check(events.isEmpty(), "binev16: UP ignored");
+            check(p.detectedStride() == InputEventParser.STRIDE_16,
+                    "binev16: UP frame locked to 16");
+        }
+
+        // 先頭バイトダンプ（16バイト形式の Netflix 先頭レコード）
+        {
+            InputEventParser p = new InputEventParser();
+            InputEventParser.Sink sink = (scan, keyCode) -> { };
+            byte[] nf = netflixFrame16();
+            p.feed(nf, 0, nf.length, sink);
+            check(p.firstBytesHex().startsWith(
+                    "7b f1 53 65 55 f8 06 00 04 00 04 00 47 05 0c 00"),
+                    "binev16: first bytes hex -> " + p.firstBytesHex());
+        }
     }
 
     // ---------- 3.5) マーカー方式シェル ----------
@@ -389,8 +565,22 @@ public class TestMain {
                 == GlobalKeys.PackageState.UNKNOWN, "pkgstate: unknown on garbage");
         check(GlobalKeys.verifyPackageState(null).status
                 == GlobalKeys.PackageState.UNKNOWN, "pkgstate: unknown on null");
+
+        // パッケージ自体が存在しないケースは NOT_FOUND として区別する
+        // （グローバルキー表が実在しないパッケージを指している行。
+        //  X90J では com.sony.dtv.scrums.action がこれに当たった）。
+        // dumpsys の出力が空の場合:
         check(GlobalKeys.verifyPackageState("").status
-                == GlobalKeys.PackageState.UNKNOWN, "pkgstate: unknown on empty");
+                == GlobalKeys.PackageState.NOT_FOUND, "pkgstate: not found on empty");
+        check(GlobalKeys.verifyPackageState("  \n").status
+                == GlobalKeys.PackageState.NOT_FOUND, "pkgstate: not found on blank");
+        // "Unable to find package" を含む場合:
+        GlobalKeys.PackageStateResult nf = GlobalKeys.verifyPackageState(
+                "Unable to find package: com.sony.dtv.scrums.action\n");
+        check(nf.status == GlobalKeys.PackageState.NOT_FOUND,
+                "pkgstate: not found on unable-to-find");
+        check(nf.excerpt.contains("com.sony.dtv.scrums.action"),
+                "pkgstate: not found excerpt keeps the line");
     }
 
     // ---------- 4) モック adbd 統合テスト ----------

@@ -241,6 +241,16 @@ public class MainActivity extends Activity {
                 Button toggle = button("このパッケージ全体を有効化する（戻す）");
                 toggle.setOnClickListener(v -> runPackageToggle(pkg, false));
                 globalKeyContainer.addView(toggle);
+            } else if (st == GlobalKeys.PackageState.NOT_FOUND) {
+                // グローバルキー表が実在しないパッケージを指している行。
+                // 切り替える対象自体が無いのでボタンは押せなくする。
+                globalKeyContainer.addView(text(
+                        "現在の状態: パッケージが見つかりません"
+                                + "（この受信先は実在しないパッケージを指しています）",
+                        14, Color.rgb(230, 130, 130)));
+                Button none = button("切替できません");
+                none.setEnabled(false);
+                globalKeyContainer.addView(none);
             } else {
                 // 状態不明: 片方の操作だけ出すと、実際は無効化済みの
                 // パッケージを「戻す」手段が画面から消えてしまうため、
@@ -271,7 +281,9 @@ public class MainActivity extends Activity {
                         + "（元のキー動作＝アプリ起動や Play ストア表示も止まります）。"
                         + "「有効化する（戻す）」でいつでも元に戻せます。"
                         + "切替を実行すると、実際のコマンド・出力・状態が変わったかの "
-                        + "検証結果をダイアログで表示し、閉じると状態表示を再取得します。",
+                        + "検証結果をダイアログで表示し、閉じると状態表示を再取得します。"
+                        + "「パッケージが見つかりません」と表示される行は、グローバルキー表が "
+                        + "実在しないパッケージを指しているため切替できません。",
                 12, Color.GRAY));
     }
 
@@ -336,6 +348,12 @@ public class MainActivity extends Activity {
                                             + vr.enabledValue + "）。"
                                     : "有効化を確認しました（User 0: enabled="
                                             + vr.enabledValue + "）。");
+                            break;
+                        case NOT_FOUND:
+                            msg.append("パッケージが見つかりませんでした。");
+                            if (!vr.excerpt.isEmpty()) {
+                                msg.append("dumpsys の出力: ").append(vr.excerpt);
+                            }
                             break;
                         default:
                             msg.append("判定できませんでした");
