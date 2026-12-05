@@ -195,12 +195,11 @@ public final class AdbManager {
                     if (now - refusedSinceMs >= REFUSED_GUIDANCE_AFTER_MS) {
                         keepDetail = true;
                         setState(State.DISCONNECTED,
-                                "接続できません: adbd の TCP モードが解除された"
+                                "接続できません: adbd が接続を受け付けていない"
                                         + "可能性があります（テレビの再起動など）。"
-                                        + "開発者向けオプションに「ネットワーク"
-                                        + "デバッグ」があれば ON にしてください。"
-                                        + "無い場合は PC から adb tcpip 5555 の"
-                                        + "再実行が必要です（自動で再試行は続けます）");
+                                        + "開発者向けオプションの「ADBデバッグ」が"
+                                        + " ON になっているか確認してください"
+                                        + "（自動で再試行は続けます）");
                     } else {
                         setState(State.DISCONNECTED,
                                 "接続失敗: " + e.getMessage());

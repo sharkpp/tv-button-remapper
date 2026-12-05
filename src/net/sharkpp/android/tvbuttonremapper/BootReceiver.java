@@ -7,9 +7,9 @@ import android.util.Log;
 
 /**
  * テレビ再起動後に常駐サービスを再開する。
- * 注意: adbd の TCP モード（5555）はテレビの再起動で解除される場合があり、
- * その場合は PC から `adb tcpip 5555` の再実行が必要（サービス側は
- * 再接続リトライを続ける）。
+ * 注意: adbd が接続を受け付けるかどうかは、開発者向けオプションの
+ * 「ADBデバッグ」設定に従う。OFF になっていると再接続できない
+ * （サービス側は再接続リトライを続ける）。
  */
 public class BootReceiver extends BroadcastReceiver {
     @Override
