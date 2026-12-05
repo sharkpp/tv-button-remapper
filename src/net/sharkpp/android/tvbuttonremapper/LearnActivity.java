@@ -15,24 +15,37 @@ import java.util.List;
 /**
  * ボタン追加（学習）: AdbManager の入力ストリーム（cat のバイナリ
  * レコード解析）から新しい MSC_SCAN を受け取り、マッピングを作成して
- * 編集画面へ進む。画面下部にストリーム診断情報も表示する。
- * 30秒でタイムアウト。BACKでキャンセル（Activityを閉じるだけ）。
+ * 編集画面へ進む。診断情報はデバッグモードのときだけ表示する。
+ * 30秒でタイムアウト。
+ * BACK キーでキャンセルし、その場合は登録しない。BACK は Android の
+ * 戻る動作として Activity が閉じるだけでなく、evdev 側でもキー押下として
+ * 届くため、学習対象から明示的に除外する（KEY_BACK の EV_KEY コードは
+ * 158 = 0x009e。スキャンコード 000c0224 はコンシューマ用途の AC Back）。
  */
 public class LearnActivity extends Activity {
 
     private static final int TIMEOUT_MS = 30000;
+    /** evdev の KEY_BACK コード（158）の16進表記。 */
+    private static final String KEYCODE_BACK_HEX = "009e";
+    /** リモコンの戻るボタンのスキャンコード（HID コンシューマ AC Back）。 */
+    private static final String SCAN_BACK = "000c0224";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView message;
     private long deadline;
     private boolean done = false;
 
-    private final AdbManager.ScanListener scanListener = (scan, keyName) -> {
+    private final AdbManager.ScanListener scanListener = (scan, keyCode) -> {
         handler.post(() -> {
-            if (!done) {
+            if (done) return;
+            if (KEYCODE_BACK_HEX.equals(keyCode) || SCAN_BACK.equals(scan)) {
+                // BACK はキャンセル扱い。登録はしない。
                 done = true;
-                onCaptured(scan);
+                finish();
+                return;
             }
+            done = true;
+            onCaptured(scan);
         });
     };
 
@@ -49,11 +62,14 @@ public class LearnActivity extends Activity {
             }
             AdbManager mgr = AdbManager.get(LearnActivity.this);
             boolean connected = mgr.isConnected();
-            message.setText((connected
+            String s = (connected
                     ? "リモコンのキーを押してください…"
                     : "ADB 未接続です。接続されるまで待っています…")
-                    + "\n残り " + (remain / 1000) + " 秒（BACKでキャンセル）"
-                    + "\n\n［診断］" + mgr.inputDiagnosticsText());
+                    + "\n残り " + (remain / 1000) + " 秒（BACKでキャンセル）";
+            if (Settings.debugMode(LearnActivity.this)) {
+                s += "\n\n［診断］" + mgr.inputDiagnosticsText();
+            }
+            message.setText(s);
             handler.postDelayed(this, 500);
         }
     };
@@ -78,6 +94,13 @@ public class LearnActivity extends Activity {
         deadline = System.currentTimeMillis() + TIMEOUT_MS;
         AdbManager.get(this).addScanListener(scanListener);
         handler.post(timeoutTick);
+    }
+
+    /** BACK でもキャンセル（登録しない）。evdev 側の BACK は scanListener で除外済み。 */
+    @Override
+    public void onBackPressed() {
+        done = true;
+        super.onBackPressed();
     }
 
     private void onCaptured(String scan) {

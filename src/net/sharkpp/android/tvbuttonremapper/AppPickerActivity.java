@@ -37,9 +37,14 @@ public class AppPickerActivity extends Activity {
         title.setTextSize(22);
         title.setTextColor(Color.WHITE);
         root.addView(title);
+        TextView sub = new TextView(this);
+        sub.setText(getPackageName());
+        sub.setTextSize(13);
+        sub.setTextColor(Color.GRAY);
+        root.addView(sub);
 
         Button clear = rowButton("（割り当て解除）");
-        clear.setOnClickListener(v -> pick(""));
+        clear.setOnClickListener(v -> pick("", ""));
         root.addView(clear);
 
         PackageManager pm = getPackageManager();
@@ -68,11 +73,14 @@ public class AppPickerActivity extends Activity {
             t.setTextSize(15);
             root.addView(t);
         }
+        boolean debug = Settings.debugMode(this);
         for (String[] r : rows) {
             final String pkg = r[1];
-            Button b = rowButton(r[0] + "\n" + r[1]);
+            final String label = r[0];
+            Button b = rowButton(debug ? label + "\n" + pkg : label);
             b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-            b.setOnClickListener(v -> pick(pkg));
+            UiKit.setButtonIcon(this, b, pkg, 72);
+            b.setOnClickListener(v -> pick(pkg, label));
             root.addView(b);
         }
 
@@ -81,9 +89,10 @@ public class AppPickerActivity extends Activity {
         setContentView(sv);
     }
 
-    private void pick(String pkg) {
+    private void pick(String pkg, String label) {
         Intent data = new Intent();
         data.putExtra("package", pkg);
+        data.putExtra("label", label);
         setResult(RESULT_OK, data);
         finish();
     }

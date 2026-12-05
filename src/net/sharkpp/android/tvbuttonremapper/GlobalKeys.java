@@ -68,16 +68,43 @@ public final class GlobalKeys {
      * `pm disable <pkg>/<class>`（DISABLED=2 へ）も
      * `pm disable-user --user 0 <pkg>/<class>`（DISABLED_USER=3 へ）も同様で、
      * v2.1 / v2.2 の実機テストで両方とも失敗が確認済み。回避フラグは存在しない。
-     * シェルに許可されるのはパッケージ全体の状態遷移
-     * {DEFAULT, ENABLED, DISABLED_USER} のみなので、切替はパッケージ単位で行う。
+     * そのため切替はパッケージ単位で行う。
      *
-     * 無効化: `pm disable-user --user 0 <pkg>`（パッケージを DISABLED_USER=3 へ）
-     * 有効化: `pm enable --user 0 <pkg>`（パッケージを ENABLED へ戻す）
+     * 無効化は v3.0 から `pm hide` を第1手段にする。理由はトースト対策:
+     * v2.3 の実機テストで、パッケージを DISABLED_USER にするとサービス
+     * ボタンを押すたびにシステムのトースト
+     * 「アプリが無効に設定されているため、使用できません」が出ることが
+     * 分かった（グローバルキーの配送先が「無効なアプリ」であるため、
+     * 配送を試みたシステム側がトーストを出すと考えられる）。
+     * hidden なパッケージは「インストールされていないもの」として扱われ、
+     * 配送自体が静かに失敗するため、トーストが出ない見込み。
+     * 先に `pm enable --user 0` を実行するのは、旧方式（disable-user）で
+     * 無効化済みのパッケージでも DISABLED_USER 状態を解除してから
+     * hide するため（両方の状態が残るとトースト対策にならない）。
+     * hide で状態が変わらなかった場合のフォールバックとして
+     * {@link #disableUserCommand(String)}（従来方式）がある。
+     *
+     * 無効化: `pm enable --user 0 <pkg>; pm hide <pkg>`
+     * 有効化: `pm unhide <pkg>; pm enable --user 0 <pkg>`
+     *   （どちらの方式で無効化されていても戻せるよう両方を実行する）
      */
     public static String toggleCommand(String pkg, boolean disable) {
-        return disable
-                ? "pm disable-user --user 0 " + pkg
-                : "pm enable --user 0 " + pkg;
+        return disable ? hideCommand(pkg) : enableCommand(pkg);
+    }
+
+    /** 無効化の第1手段（hide 方式）。DISABLED_USER を解除してから hide する。 */
+    public static String hideCommand(String pkg) {
+        return "pm enable --user 0 " + pkg + "; pm hide " + pkg;
+    }
+
+    /** 無効化のフォールバック（v2.3 までの方式、DISABLED_USER=3 へ）。 */
+    public static String disableUserCommand(String pkg) {
+        return "pm disable-user --user 0 " + pkg;
+    }
+
+    /** 有効化。unhide と enable の両方を行い、どちらの無効化方式でも戻す。 */
+    public static String enableCommand(String pkg) {
+        return "pm unhide " + pkg + "; pm enable --user 0 " + pkg;
     }
 
     public static String packageOf(String component) {
@@ -94,30 +121,47 @@ public final class GlobalKeys {
     }
 
     /** パッケージの User 0 における有効状態の判定結果。 */
-    public enum PackageState { DISABLED_USER, ENABLED_OR_DEFAULT, NOT_FOUND, UNKNOWN }
+    public enum PackageState { DISABLED_USER, HIDDEN, ENABLED_OR_DEFAULT, NOT_FOUND, UNKNOWN }
+
+    /** 「無効化されている」とみなせる状態か（セットアップ判定・トグル表示用）。 */
+    public static boolean isDisabledLike(PackageState status) {
+        return status == PackageState.DISABLED_USER || status == PackageState.HIDDEN;
+    }
 
     public static final class PackageStateResult {
         public final PackageState status;
         /** User 0 の enabled 値（0=DEFAULT, 1=ENABLED, 3=DISABLED_USER）。読めなければ -1。 */
         public final int enabledValue;
+        /** User 0 の hidden フラグ。 */
+        public final boolean hidden;
         /** 判定の根拠となる dumpsys の抜粋（無い場合は空）。 */
         public final String excerpt;
 
         PackageStateResult(PackageState status, int enabledValue, String excerpt) {
+            this(status, enabledValue, false, excerpt);
+        }
+
+        PackageStateResult(PackageState status, int enabledValue, boolean hidden,
+                           String excerpt) {
             this.status = status;
             this.enabledValue = enabledValue;
+            this.hidden = hidden;
             this.excerpt = excerpt == null ? "" : excerpt;
         }
     }
 
     private static final Pattern USER0_ENABLED =
             Pattern.compile("User 0:.*enabled=(\\d+)");
+    private static final Pattern HIDDEN_FLAG =
+            Pattern.compile("hidden=(true|false)");
 
     /**
      * dumpsys package <pkg> の出力から、User 0 のパッケージ enabled 状態を判定する。
      * `User 0: ... enabled=<n>` 行の <n> を読む
      * （0=DEFAULT, 1=ENABLED, 2=DISABLED, 3=DISABLED_USER）。
      * - DISABLED_USER: enabled=3（pm disable-user で無効化された状態）
+     * - HIDDEN: 同じ行に hidden=true がある（pm hide で無効化された状態。
+     *   enabled 値より優先して判定する）
      * - ENABLED_OR_DEFAULT: enabled=0 または 1
      * - NOT_FOUND: 出力が空、または "Unable to find package" を含む
      *   （グローバルキー表が実在しないパッケージを指しているケース。
@@ -151,15 +195,24 @@ public final class GlobalKeys {
                 } catch (NumberFormatException e) {
                     continue;
                 }
+                boolean hidden = false;
+                Matcher hm = HIDDEN_FLAG.matcher(line);
+                if (hm.find()) {
+                    hidden = "true".equals(hm.group(1));
+                }
                 PackageState status;
-                if (value == 3) {
+                if (hidden) {
+                    // hidden は enabled 値と独立した状態。トースト対策の
+                    // hide 方式で無効化された状態がこれ。
+                    status = PackageState.HIDDEN;
+                } else if (value == 3) {
                     status = PackageState.DISABLED_USER;
                 } else if (value == 0 || value == 1) {
                     status = PackageState.ENABLED_OR_DEFAULT;
                 } else {
                     status = PackageState.UNKNOWN;
                 }
-                return new PackageStateResult(status, value, line.trim());
+                return new PackageStateResult(status, value, hidden, line.trim());
             }
         }
         String head = dumpsys.length() > 600 ? dumpsys.substring(0, 600) : dumpsys;

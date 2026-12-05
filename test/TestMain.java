@@ -506,15 +506,26 @@ public class TestMain {
 
         // コマンド組み立て: 切替はコンポーネント単位ではなくパッケージ単位。
         // シェル UID はコンポーネント状態を一切変更できない（Android 7 以降の
-        // PackageManagerService の制限、v2.1/v2.2 で実機確認済み）ため、
-        // パッケージ全体に対して disable-user / enable を実行する。
+        // PackageManagerService の制限、v2.1/v2.2 で実機確認済み）。
+        // v3.0 の無効化はトースト対策として pm hide 方式が第1手段
+        // （先に enable で DISABLED_USER を解除してから hide する）。
+        // フォールバックは従来の disable-user 方式。
         String pkg = "com.sony.dtv.sonyvendorservice";
         check(GlobalKeys.toggleCommand(pkg, true)
+                        .equals("pm enable --user 0 " + pkg + "; pm hide " + pkg),
+                "toggle: disable is hide (after clearing disabled-user)");
+        check(GlobalKeys.hideCommand(pkg)
+                        .equals("pm enable --user 0 " + pkg + "; pm hide " + pkg),
+                "toggle: hideCommand");
+        check(GlobalKeys.disableUserCommand(pkg)
                         .equals("pm disable-user --user 0 " + pkg),
-                "toggle: disable is package-level disable-user");
+                "toggle: disableUserCommand fallback");
         check(GlobalKeys.toggleCommand(pkg, false)
-                        .equals("pm enable --user 0 " + pkg),
-                "toggle: enable is package-level enable");
+                        .equals("pm unhide " + pkg + "; pm enable --user 0 " + pkg),
+                "toggle: enable is unhide + enable");
+        check(GlobalKeys.enableCommand(pkg)
+                        .equals("pm unhide " + pkg + "; pm enable --user 0 " + pkg),
+                "toggle: enableCommand");
 
         // パッケージ状態の検証: dumpsys package の `User 0: ... enabled=<n>` を読む。
         // disable-user で無効化した状態（enabled=3 / DISABLED_USER）。
@@ -560,6 +571,33 @@ public class TestMain {
         GlobalKeys.PackageStateResult weird = GlobalKeys.verifyPackageState(dumpWeird);
         check(weird.status == GlobalKeys.PackageState.UNKNOWN
                 && weird.enabledValue == 2, "pkgstate: enabled=2 is UNKNOWN with value");
+
+        // hidden=true の行は HIDDEN（hide 方式で無効化された状態）。
+        // enabled 値より優先して判定し、hidden フラグも結果に残る。
+        String dumpHiddenPkg = "Packages:\n"
+                + "  Package [com.sony.dtv.sonyvendorservice] (abc):\n"
+                + "    User 0: ceDataInode=1 installed=true hidden=true enabled=0\n";
+        GlobalKeys.PackageStateResult hidden = GlobalKeys.verifyPackageState(dumpHiddenPkg);
+        check(hidden.status == GlobalKeys.PackageState.HIDDEN,
+                "pkgstate: hidden=true is HIDDEN");
+        check(hidden.hidden, "pkgstate: hidden flag kept");
+        check(hidden.enabledValue == 0, "pkgstate: hidden keeps enabled value");
+        // hidden と DISABLED_USER が両方立っていても HIDDEN を優先する
+        String dumpHiddenDisabled = dumpHiddenPkg.replace("enabled=0", "enabled=3");
+        check(GlobalKeys.verifyPackageState(dumpHiddenDisabled).status
+                == GlobalKeys.PackageState.HIDDEN,
+                "pkgstate: hidden wins over enabled=3");
+        // isDisabledLike: DISABLED_USER と HIDDEN のみ true
+        check(GlobalKeys.isDisabledLike(GlobalKeys.PackageState.DISABLED_USER),
+                "pkgstate: isDisabledLike DISABLED_USER");
+        check(GlobalKeys.isDisabledLike(GlobalKeys.PackageState.HIDDEN),
+                "pkgstate: isDisabledLike HIDDEN");
+        check(!GlobalKeys.isDisabledLike(GlobalKeys.PackageState.ENABLED_OR_DEFAULT),
+                "pkgstate: isDisabledLike ENABLED_OR_DEFAULT is false");
+        check(!GlobalKeys.isDisabledLike(GlobalKeys.PackageState.NOT_FOUND),
+                "pkgstate: isDisabledLike NOT_FOUND is false");
+        check(!GlobalKeys.isDisabledLike(GlobalKeys.PackageState.UNKNOWN),
+                "pkgstate: isDisabledLike UNKNOWN is false");
 
         check(GlobalKeys.verifyPackageState("まったく関係ない出力").status
                 == GlobalKeys.PackageState.UNKNOWN, "pkgstate: unknown on garbage");
@@ -660,7 +698,11 @@ public class TestMain {
                                 String body;
                                 int rc;
                                 boolean withMarker = true;
-                                if (dest.contains("pm disable-user")) {
+                                if (dest.contains("pm hide")) {
+                                    body = "Package {com.sony.dtv.sonyvendorservice}"
+                                            + " new state: hidden\n";
+                                    rc = 0;
+                                } else if (dest.contains("pm disable-user")) {
                                     body = "Package {com.sony.dtv.sonyvendorservice}"
                                             + " new state: disabled-user\n";
                                     rc = 0;
@@ -726,7 +768,7 @@ public class TestMain {
         AdbConnection.ExecResult r1 = conn.execMarked(
                 GlobalKeys.toggleCommand("com.sony.dtv.sonyvendorservice", true), 5000);
         check(r1.markerSeen && r1.exitCode == 0, "mock: execMarked marker+rc0");
-        check(r1.output.contains("new state: disabled-user") && !r1.output.contains("__TVBR_RC_"),
+        check(r1.output.contains("new state: hidden") && !r1.output.contains("__TVBR_RC_"),
                 "mock: execMarked output excludes marker");
 
         // マーカー方式 exec: 失敗系（終了コード 1 が取れる）

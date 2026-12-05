@@ -1,0 +1,502 @@
+package net.sharkpp.android.tvbuttonremapper;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import net.sharkpp.android.tvbuttonremapper.adb.AdbConnection;
+
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * セットアップ画面: 2項目を縦に並べ、完了した項目にはチェックマークを付ける。
+ *  1. ADB 接続
+ *  2. グローバルキー受信コンポーネントの無効化
+ *     （判定方法があるものはその状態を見て判定し、最終的には
+ *      「インストールされていない」ではない形で何か無効化されていれば OK とする。
+ *      具体的には対象パッケージのいずれかが DISABLED_USER または HIDDEN であれば OK）
+ * NG の場合はこの画面で順番に試せる（接続は自動リトライされ、無効化は
+ * 一覧のトグルボタンから実行できる）。両方 OK になるとセットアップ完了
+ * フラグを立て、次回起動からはボタン追加画面が直接開く。
+ * 設定後もメニューからいつでもこの画面を開ける。
+ *
+ * 受信コンポーネントの切替はコンポーネント単位ではシェルから変更できない
+ * ため、その受信先が属するパッケージ全体を対象にする。無効化はトースト
+ * 対策として pm hide 方式を第1手段とし、効かなければ従来の
+ * pm disable-user 方式にフォールバックする（GlobalKeys 参照）。
+ */
+public class SetupActivity extends Activity {
+
+    private TextView step1View;
+    private TextView step1Detail;
+    private TextView step2View;
+    private LinearLayout globalKeyContainer;
+    private LinearLayout doneContainer;
+
+    private List<String[]> globalKeys; // [keyName, component]
+    private boolean fetchingKeys = false;
+    private final Map<String, GlobalKeys.PackageState> packageStates = new HashMap<>();
+    private final Set<String> statePending = new LinkedHashSet<>();
+
+    private final AdbManager.StateListener stateListener = (state, detail) -> {
+        updateStep1(state);
+        if (state == AdbManager.State.CONNECTED && globalKeys == null && !fetchingKeys) {
+            fetchGlobalKeys();
+        }
+        evaluateCompletion();
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        try {
+            RemapService.start(this);
+        } catch (Exception ignored) {
+        }
+        buildUi();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        AdbManager.get(this).addStateListener(stateListener);
+        AdbManager mgr = AdbManager.get(this);
+        updateStep1(mgr.state());
+        if (mgr.isConnected() && globalKeys == null && !fetchingKeys) {
+            fetchGlobalKeys();
+        }
+        evaluateCompletion();
+    }
+
+    @Override
+    protected void onPause() {
+        AdbManager.get(this).removeStateListener(stateListener);
+        super.onPause();
+    }
+
+    private void buildUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(48, 32, 48, 32);
+        root.setBackgroundColor(UiKit.BG);
+
+        root.addView(UiKit.header(this, "セットアップ"));
+
+        // ---- ステップ1: ADB 接続 ----
+        step1View = UiKit.text(this, "", 20, Color.WHITE);
+        root.addView(step1View);
+        step1Detail = UiKit.text(this, "", 14, Color.LTGRAY);
+        root.addView(step1Detail);
+
+        // ---- ステップ2: 受信コンポーネント無効化 ----
+        step2View = UiKit.text(this, "", 20, Color.WHITE);
+        root.addView(step2View);
+        Button refresh = UiKit.button(this, "一覧を取得／更新");
+        refresh.setOnClickListener(v -> fetchGlobalKeys());
+        root.addView(refresh);
+        globalKeyContainer = new LinearLayout(this);
+        globalKeyContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(globalKeyContainer);
+        renderGlobalKeys();
+
+        // ---- 完了表示 ----
+        doneContainer = new LinearLayout(this);
+        doneContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(doneContainer);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(root);
+        setContentView(sv);
+
+        updateStep1(AdbManager.get(this).state());
+        updateStep2View();
+    }
+
+    // ---------- ステップ表示と完了判定 ----------
+
+    private void updateStep1(AdbManager.State state) {
+        if (step1View == null) return;
+        boolean connected = state == AdbManager.State.CONNECTED;
+        step1View.setText((connected ? "✓" : "✗") + " 1. ADB接続");
+        step1View.setTextColor(connected ? UiKit.GREEN : UiKit.RED);
+        if (step1Detail != null) {
+            if (connected) {
+                step1Detail.setText("接続済みです。");
+            } else if (state == AdbManager.State.CONNECTING) {
+                step1Detail.setText("接続中です…");
+            } else {
+                step1Detail.setText("未接続です。接続は自動で繰り返し試行されます。\n\n"
+                        + "初回セットアップ:\n"
+                        + "1. PC から `adb tcpip 5555` を実行して adbd を TCP モードにする\n"
+                        + "2. このアプリが接続を試みたら、テレビ画面に出る\n"
+                        + "   「USB デバッグを許可しますか？」ダイアログで許可する");
+            }
+        }
+    }
+
+    /** ステップ2の OK 判定: 実在する受信先パッケージのどれかが無効化されていれば OK。 */
+    private boolean step2Ok() {
+        if (globalKeys == null) return false;
+        for (String[] e : globalKeys) {
+            GlobalKeys.PackageState st = packageStates.get(GlobalKeys.packageOf(e[1]));
+            if (st != null && GlobalKeys.isDisabledLike(st)) return true;
+        }
+        return false;
+    }
+
+    /** ステップ2の状態がまだ取得途中かどうか。 */
+    private boolean step2Pending() {
+        if (globalKeys == null) return true;
+        if (!statePending.isEmpty()) return true;
+        for (String[] e : globalKeys) {
+            if (!packageStates.containsKey(GlobalKeys.packageOf(e[1]))) return true;
+        }
+        return false;
+    }
+
+    private void updateStep2View() {
+        if (step2View == null) return;
+        if (!AdbManager.get(this).isConnected()) {
+            step2View.setText("✗ 2. グローバルキー受信コンポーネントの無効化"
+                    + "（ADB接続後に確認できます）");
+            step2View.setTextColor(UiKit.RED);
+        } else if (step2Ok()) {
+            step2View.setText("✓ 2. グローバルキー受信コンポーネントの無効化");
+            step2View.setTextColor(UiKit.GREEN);
+        } else if (step2Pending()) {
+            step2View.setText("… 2. グローバルキー受信コンポーネントの無効化（確認中）");
+            step2View.setTextColor(UiKit.YELLOW);
+        } else {
+            step2View.setText("✗ 2. グローバルキー受信コンポーネントの無効化"
+                    + "（下の一覧から対象パッケージを無効化してください）");
+            step2View.setTextColor(UiKit.RED);
+        }
+    }
+
+    private void evaluateCompletion() {
+        updateStep2View();
+        boolean done = AdbManager.get(this).isConnected() && step2Ok();
+        if (done) {
+            Settings.setSetupCompleted(this, true);
+        }
+        if (doneContainer == null) return;
+        doneContainer.removeAllViews();
+        if (done) {
+            doneContainer.addView(UiKit.text(this,
+                    "✓ セットアップ完了。次回からはボタン追加画面が直接開きます。",
+                    17, UiKit.GREEN));
+            Button toHome = UiKit.button(this, "ボタン追加画面へ");
+            toHome.setOnClickListener(v -> finish());
+            doneContainer.addView(toHome);
+        }
+    }
+
+    // ---------- グローバルキー一覧 ----------
+
+    private void fetchGlobalKeys() {
+        AdbManager mgr = AdbManager.get(this);
+        if (!mgr.isConnected()) {
+            UiKit.showResult(this, "一覧を取得できません",
+                    "ADB 未接続のため一覧を取得できませんでした。",
+                    "`dumpsys window policy` を実行できませんでした。");
+            return;
+        }
+        fetchingKeys = true;
+        mgr.execAsync("dumpsys window policy", result -> {
+            fetchingKeys = false;
+            if (result == null) {
+                UiKit.showResult(this, "一覧の取得に失敗",
+                        "一覧を取得できませんでした。",
+                        "`dumpsys window policy` の出力が取得できませんでした"
+                                + "（未接続またはタイムアウト）。");
+                return;
+            }
+            globalKeys = GlobalKeys.parse(result);
+            renderGlobalKeys();
+            fetchAllPackageStates();
+            evaluateCompletion();
+        });
+    }
+
+    private void fetchAllPackageStates() {
+        if (globalKeys == null) return;
+        Set<String> pkgs = new LinkedHashSet<>();
+        for (String[] e : globalKeys) pkgs.add(GlobalKeys.packageOf(e[1]));
+        for (String pkg : pkgs) fetchPackageState(pkg);
+    }
+
+    private void fetchPackageState(final String pkg) {
+        AdbManager mgr = AdbManager.get(this);
+        if (!mgr.isConnected()) return;
+        if (!statePending.add(pkg)) return;
+        mgr.execMarkedAsync("dumpsys package " + pkg, dump -> {
+            statePending.remove(pkg);
+            GlobalKeys.PackageState st = dump == null
+                    ? GlobalKeys.PackageState.UNKNOWN
+                    : GlobalKeys.verifyPackageState(dump.output).status;
+            packageStates.put(pkg, st);
+            renderGlobalKeys();
+            evaluateCompletion();
+        });
+    }
+
+    private void renderGlobalKeys() {
+        if (globalKeyContainer == null) return;
+        boolean debug = Settings.debugMode(this);
+        globalKeyContainer.removeAllViews();
+        if (globalKeys == null) {
+            globalKeyContainer.addView(UiKit.text(this,
+                    "（未取得。「一覧を取得／更新」を押してください）", 15, Color.LTGRAY));
+            return;
+        }
+        if (globalKeys.isEmpty()) {
+            globalKeyContainer.addView(UiKit.text(this,
+                    "（GlobalKey の行が見つかりませんでした）", 15, Color.LTGRAY));
+            return;
+        }
+        for (String[] e : globalKeys) {
+            final String keyName = e[0];
+            final String component = e[1];
+            final String pkg = GlobalKeys.packageOf(component);
+            globalKeyContainer.addView(UiKit.text(this,
+                    keyName + " → " + pkg, 16, Color.WHITE));
+            if (debug) {
+                globalKeyContainer.addView(UiKit.text(this, component, 13, Color.LTGRAY));
+                globalKeyContainer.addView(UiKit.text(this,
+                        "切替対象はこの受信先が属するパッケージ全体です: " + pkg,
+                        12, UiKit.YELLOW));
+            }
+
+            GlobalKeys.PackageState st = packageStates.get(pkg);
+            boolean pending = statePending.contains(pkg);
+            if (st == null && pending) {
+                globalKeyContainer.addView(UiKit.text(this,
+                        "現在の状態: 取得中…", 14, Color.GRAY));
+            } else if (st == GlobalKeys.PackageState.ENABLED_OR_DEFAULT) {
+                globalKeyContainer.addView(UiKit.text(this,
+                        "現在の状態: 有効", 14, UiKit.GREEN));
+                Button toggle = UiKit.button(this, "このパッケージ全体を無効化する");
+                toggle.setOnClickListener(v -> runPackageToggle(pkg, true));
+                globalKeyContainer.addView(toggle);
+            } else if (st == GlobalKeys.PackageState.DISABLED_USER) {
+                globalKeyContainer.addView(UiKit.text(this,
+                        "現在の状態: 無効（ユーザー無効化）", 14, UiKit.RED));
+                Button toggle = UiKit.button(this, "このパッケージ全体を有効化する（戻す）");
+                toggle.setOnClickListener(v -> runPackageToggle(pkg, false));
+                globalKeyContainer.addView(toggle);
+                // 旧方式（disable-user）で無効化されている場合は、トースト
+                // 対策の hide 方式へ切り替えるボタンを出す。
+                Button toHide = UiKit.button(this,
+                        "hide方式に切り替える（トースト対策）");
+                toHide.setOnClickListener(v -> runPackageToggle(pkg, true));
+                globalKeyContainer.addView(toHide);
+            } else if (st == GlobalKeys.PackageState.HIDDEN) {
+                globalKeyContainer.addView(UiKit.text(this,
+                        "現在の状態: 無効（非表示）", 14, UiKit.RED));
+                Button toggle = UiKit.button(this, "このパッケージ全体を有効化する（戻す）");
+                toggle.setOnClickListener(v -> runPackageToggle(pkg, false));
+                globalKeyContainer.addView(toggle);
+            } else if (st == GlobalKeys.PackageState.NOT_FOUND) {
+                globalKeyContainer.addView(UiKit.text(this,
+                        "現在の状態: パッケージが見つかりません"
+                                + "（この受信先は実在しないパッケージを指しています）",
+                        14, UiKit.RED));
+                Button none = UiKit.button(this, "切替できません");
+                none.setEnabled(false);
+                globalKeyContainer.addView(none);
+            } else {
+                // 状態不明: 片方の操作だけ出すと「戻す」手段が消えるため両方出す。
+                globalKeyContainer.addView(UiKit.text(this,
+                        "現在の状態: 不明（取得できませんでした）", 14, UiKit.YELLOW));
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                Button disable = UiKit.button(this, "このパッケージ全体を無効化");
+                disable.setOnClickListener(v -> runPackageToggle(pkg, true));
+                Button enable = UiKit.button(this, "有効化（戻す）");
+                enable.setOnClickListener(v -> runPackageToggle(pkg, false));
+                row.addView(disable, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                row.addView(enable, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                globalKeyContainer.addView(row);
+            }
+        }
+        globalKeyContainer.addView(UiKit.text(this,
+                debug
+                        ? "※ コンポーネント単位の状態変更はシェル権限ではできないため、"
+                                + "切替はパッケージ全体に対して行います。同じパッケージが"
+                                + "複数の行に出ている場合（例: com.sony.dtv.sonyvendorservice は "
+                                + "BUTTON_4/8/9 の3行）、どの行で操作しても対象は同一"
+                                + "パッケージで、状態表示も連動して更新されます。"
+                                + "無効化はトースト対策として pm hide 方式を先に試し、"
+                                + "状態が変わらなければ pm disable-user 方式に"
+                                + "フォールバックします。無効化すると、そのパッケージの"
+                                + "他機能も含めて全体が止まります（元のキー動作＝アプリ起動や "
+                                + "Play ストア表示も止まります）。「有効化する（戻す）」で"
+                                + "いつでも元に戻せます。切替直後に再起動すると設定の"
+                                + "保存が間に合わず元に戻ることがあるため、すぐの再起動は"
+                                + "避けてください。"
+                        : "※ 切替はパッケージ全体に対して行います。無効化すると元の"
+                                + "キー動作も止まります。「有効化する（戻す）」で元に戻せます。",
+                12, Color.GRAY));
+    }
+
+    // ---------- 切替の実行 ----------
+
+    /**
+     * パッケージ全体の無効化／有効化を実行し、dumpsys package で実際に
+     * 状態が変わったかを検証して結果をダイアログで表示する。
+     * 無効化は hide 方式を先に試し、状態が変わらなければ disable-user
+     * 方式にフォールバックする。
+     */
+    private void runPackageToggle(final String pkg, final boolean disable) {
+        final String label = disable ? "無効化" : "有効化";
+        final Runnable refreshState = () -> fetchPackageState(pkg);
+        AdbManager mgr = AdbManager.get(this);
+        if (!mgr.isConnected()) {
+            UiKit.showResult(this, label + "できませんでした",
+                    "ADB 未接続のため実行できませんでした。",
+                    "対象パッケージ:\n" + pkg, refreshState);
+            return;
+        }
+        if (!disable) {
+            execAndVerify(pkg, GlobalKeys.enableCommand(pkg), label, "", refreshState);
+            return;
+        }
+        mgr.execMarkedAsync(GlobalKeys.hideCommand(pkg), exec -> {
+            if (exec == null) {
+                UiKit.showResult(this, label + "に失敗しました",
+                        "ADB 未接続のため実行できませんでした。",
+                        "対象パッケージ:\n" + pkg, refreshState);
+                return;
+            }
+            mgr.execMarkedAsync("dumpsys package " + pkg, dump -> {
+                GlobalKeys.PackageStateResult vr = dump == null
+                        ? new GlobalKeys.PackageStateResult(
+                                GlobalKeys.PackageState.UNKNOWN, -1, "")
+                        : GlobalKeys.verifyPackageState(dump.output);
+                if (GlobalKeys.isDisabledLike(vr.status)) {
+                    showToggleResult(pkg, label, GlobalKeys.hideCommand(pkg), exec, vr,
+                            "hide方式", refreshState);
+                } else {
+                    // hide が効かなかったので従来方式にフォールバック
+                    execAndVerify(pkg, GlobalKeys.disableUserCommand(pkg), label,
+                            "hide方式では状態が変わらなかったため、"
+                                    + "disable-user方式にフォールバックしました。",
+                            refreshState);
+                }
+            });
+        });
+    }
+
+    private void execAndVerify(final String pkg, final String command, final String label,
+                                 final String note, final Runnable refreshState) {
+        AdbManager mgr = AdbManager.get(this);
+        mgr.execMarkedAsync(command, exec -> {
+            if (exec == null) {
+                UiKit.showResult(this, label + "に失敗しました",
+                        "ADB 未接続のため実行できませんでした。",
+                        "対象パッケージ:\n" + pkg + "\n\n実行コマンド:\n" + command,
+                        refreshState);
+                return;
+            }
+            mgr.execMarkedAsync("dumpsys package " + pkg, dump -> {
+                GlobalKeys.PackageStateResult vr = dump == null
+                        ? new GlobalKeys.PackageStateResult(
+                                GlobalKeys.PackageState.UNKNOWN, -1, "")
+                        : GlobalKeys.verifyPackageState(dump.output);
+                showToggleResult(pkg, label, command, exec, vr, note, refreshState);
+            });
+        });
+    }
+
+    private void showToggleResult(String pkg, String label, String command,
+                                  AdbConnection.ExecResult exec,
+                                  GlobalKeys.PackageStateResult vr,
+                                  String note, Runnable refreshState) {
+        boolean disable = "無効化".equals(label);
+        boolean ok;
+        String shortMsg;
+        switch (vr.status) {
+            case DISABLED_USER:
+            case HIDDEN:
+                ok = disable;
+                shortMsg = disable
+                        ? "無効化できました。"
+                        : "まだ無効化されたままです。";
+                break;
+            case ENABLED_OR_DEFAULT:
+                ok = !disable;
+                shortMsg = disable
+                        ? "状態が変わっていませんでした。"
+                        : "有効化できました。";
+                break;
+            case NOT_FOUND:
+                ok = false;
+                shortMsg = "パッケージが見つかりませんでした。";
+                break;
+            default:
+                ok = false;
+                shortMsg = "状態を判定できませんでした。";
+                break;
+        }
+
+        StringBuilder detail = new StringBuilder();
+        if (note != null && !note.isEmpty()) detail.append(note).append("\n\n");
+        detail.append("対象パッケージ:\n").append(pkg).append("\n\n");
+        detail.append("実行コマンド:\n").append(command).append("\n\n");
+        detail.append("終了コード: ");
+        if (exec.markerSeen) {
+            detail.append(exec.exitCode);
+        } else if (exec.timedOut) {
+            detail.append("不明（タイムアウト。完了を確認できませんでした）");
+        } else {
+            detail.append("不明（完了マーカー未受信。完了を確認できませんでした）");
+        }
+        detail.append("\n\n出力:\n");
+        detail.append(exec.output.trim().isEmpty() ? "（出力なし）" : exec.output.trim());
+        detail.append("\n\n検証（dumpsys package の User 0 の状態）:\n");
+        switch (vr.status) {
+            case DISABLED_USER:
+                detail.append("User 0: enabled=3 / DISABLED_USER（ユーザー無効化）");
+                break;
+            case HIDDEN:
+                detail.append("User 0: hidden=true（非表示）");
+                break;
+            case ENABLED_OR_DEFAULT:
+                detail.append("User 0: enabled=").append(vr.enabledValue)
+                        .append("（有効）");
+                break;
+            case NOT_FOUND:
+                detail.append("パッケージが見つかりませんでした。");
+                if (!vr.excerpt.isEmpty()) {
+                    detail.append("dumpsys の出力: ").append(vr.excerpt);
+                }
+                break;
+            default:
+                detail.append("判定できませんでした");
+                if (vr.enabledValue >= 0) {
+                    detail.append("（User 0: enabled=").append(vr.enabledValue)
+                            .append(" は想定外の値です）");
+                } else {
+                    detail.append("（User 0 の enabled 値が読めませんでした）");
+                }
+                detail.append("。dumpsys の抜粋:\n")
+                        .append(vr.excerpt.isEmpty() ? "（抜粋なし）" : vr.excerpt);
+                break;
+        }
+
+        UiKit.showResult(this, label + "の結果",
+                (ok ? "✓ " : "✗ ") + shortMsg, detail.toString(), refreshState);
+    }
+}

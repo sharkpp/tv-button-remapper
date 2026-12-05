@@ -22,8 +22,36 @@ public final class MappingStore {
     private static final String FILE_NAME = "mappings.json";
 
     public static synchronized List<Mapping> load(Context ctx) {
+        return parseJson(readText(file(ctx)));
+    }
+
+    public static synchronized boolean save(Context ctx, List<Mapping> list) {
+        return writeText(file(ctx), toJson(list));
+    }
+
+    /**
+     * マッピング一覧を JSON 文字列にする（内部保存とエクスポートで共用）。
+     * 形式は内部ファイルと同一の配列形式:
+     * [{"scan":"...","name":"...","package":"..."}]
+     */
+    public static String toJson(List<Mapping> list) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("[\n");
+        for (int i = 0; i < list.size(); i++) {
+            Mapping m = list.get(i);
+            sb.append("{\"scan\":\"").append(esc(m.scan))
+              .append("\",\"name\":\"").append(esc(m.name))
+              .append("\",\"package\":\"").append(esc(m.pkg)).append("\"}");
+            if (i < list.size() - 1) sb.append(",");
+            sb.append("\n");
+        }
+        sb.append("]\n");
+        return sb.toString();
+    }
+
+    /** JSON 文字列からマッピング一覧を読む（内部読み込みとインポートで共用）。 */
+    public static List<Mapping> parseJson(String json) {
         List<Mapping> out = new ArrayList<>();
-        String json = readText(file(ctx));
         if (json == null) return out;
         int i = 0;
         while (true) {
@@ -40,21 +68,6 @@ public final class MappingStore {
             i = end + 1;
         }
         return out;
-    }
-
-    public static synchronized boolean save(Context ctx, List<Mapping> list) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("[\n");
-        for (int i = 0; i < list.size(); i++) {
-            Mapping m = list.get(i);
-            sb.append("{\"scan\":\"").append(esc(m.scan))
-              .append("\",\"name\":\"").append(esc(m.name))
-              .append("\",\"package\":\"").append(esc(m.pkg)).append("\"}");
-            if (i < list.size() - 1) sb.append(",");
-            sb.append("\n");
-        }
-        sb.append("]\n");
-        return writeText(file(ctx), sb.toString());
     }
 
     /** スキャンコードから割当先パッケージを引く（未登録なら null）。 */
