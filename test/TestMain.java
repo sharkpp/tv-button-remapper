@@ -2,7 +2,7 @@ import net.sharkpp.android.tvbuttonremapper.GlobalKeys;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbConnection;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbKey;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbMessage;
-import net.sharkpp.android.tvbuttonremapper.adb.GeteventParser;
+import net.sharkpp.android.tvbuttonremapper.adb.InputEventParser;
 import net.sharkpp.android.tvbuttonremapper.adb.MarkedShell;
 
 import java.io.ByteArrayInputStream;
@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * ADB クライアント層の JVM 単体テスト。
  * 1) メッセージヘッダ/チェックサム
  * 2) 公開鍵 blob の構造と署名
- * 3) getevent パーサ
+ * 3) input_event バイナリパーサ
  * 4) モック adbd とのハンドシェイク＋shell ストリーム統合テスト
  */
 public class TestMain {
@@ -44,7 +44,7 @@ public class TestMain {
     public static void main(String[] args) throws Exception {
         testMessage();
         testKey();
-        testParser();
+        testInputEventParser();
         testMarkedShell();
         testGlobalKeys();
         testMockServer();
@@ -142,36 +142,119 @@ public class TestMain {
         check(Arrays.equals(restored.publicKeyBlob(), blob), "encoded roundtrip blob");
     }
 
-    // ---------- 3) getevent パーサ ----------
+    // ---------- 3) input_event バイナリパーサ ----------
 
-    static void testParser() {
-        List<String> events = new ArrayList<>();
-        GeteventParser p = new GeteventParser();
-        GeteventParser.Sink sink = (scan, keyName) -> events.add(scan + "/" + keyName);
+    /** input_event レコード（arm64: 24バイト、リトルエンディアン）を組み立てる。 */
+    static byte[] evRecord(int type, int code, int value) {
+        byte[] r = new byte[InputEventParser.RECORD_SIZE];
+        // sec(8) + usec(8) は 0 でよい（パーサは見ない）
+        r[16] = (byte) type;
+        r[17] = (byte) (type >> 8);
+        r[18] = (byte) code;
+        r[19] = (byte) (code >> 8);
+        r[20] = (byte) value;
+        r[21] = (byte) (value >> 8);
+        r[22] = (byte) (value >> 16);
+        r[23] = (byte) (value >> 24);
+        return r;
+    }
 
-        p.feedLine("/dev/input/event4: EV_MSC       MSC_SCAN             000c04e6", sink);
-        check(events.isEmpty(), "no event on scan alone");
-        p.feedLine("/dev/input/event4: EV_KEY       01e6                 DOWN", sink);
-        check(events.size() == 1 && events.get(0).equals("000c04e6/01e6"), "DOWN pairs with scan");
-
-        p.feedLine("/dev/input/event4: EV_MSC       MSC_SCAN             000c04e6", sink);
-        p.feedLine("/dev/input/event4: EV_KEY       01e6                 UP", sink);
-        check(events.size() == 1, "UP ignored");
-
-        GeteventParser p2 = new GeteventParser();
-        p2.feedLine("/dev/input/event4: EV_KEY       KEY_ASSISTANT        DOWN", sink);
-        check(events.size() == 1, "DOWN without scan ignored");
-
-        // バイト単位の分割フィードでも解析できる
-        GeteventParser p3 = new GeteventParser();
-        String text = "/dev/input/event4: EV_MSC       MSC_SCAN             000c0547\n"
-                + "/dev/input/event4: EV_KEY       KEY_ASSISTANT        DOWN\n";
-        byte[] b = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        for (int i = 0; i < b.length; i++) {
-            p3.feed(b, i, 1, sink);
+    static byte[] concat(byte[]... parts) {
+        int n = 0;
+        for (byte[] p : parts) n += p.length;
+        byte[] out = new byte[n];
+        int pos = 0;
+        for (byte[] p : parts) {
+            System.arraycopy(p, 0, out, pos, p.length);
+            pos += p.length;
         }
-        check(events.size() == 2 && events.get(1).equals("000c0547/KEY_ASSISTANT"),
-                "byte-by-byte feed");
+        return out;
+    }
+
+    /** 実機で確認済みの Netflix ボタン押下フレーム（scan 0x000c0547 + KEY_ASSISTANT(583) DOWN + SYN）。 */
+    static byte[] netflixFrame() {
+        return concat(
+                evRecord(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c0547),
+                evRecord(InputEventParser.EV_KEY, 583, 1),
+                evRecord(0, 0, 0)); // EV_SYN
+    }
+
+    /** 実機で確認済みの Hulu ボタン押下フレーム（scan 0x000c04e6 + code 0x01e6 DOWN + SYN）。 */
+    static byte[] huluFrame() {
+        return concat(
+                evRecord(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c04e6),
+                evRecord(InputEventParser.EV_KEY, 0x01e6, 1),
+                evRecord(0, 0, 0)); // EV_SYN
+    }
+
+    static void testInputEventParser() {
+        List<String> events = new ArrayList<>();
+        InputEventParser.Sink sink = (scan, keyCode) -> events.add(scan + "/" + keyCode);
+
+        // Netflix: スキャン単独では発火せず、DOWN と対で発火する
+        InputEventParser p = new InputEventParser();
+        byte[] scanOnly = evRecord(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c0547);
+        p.feed(scanOnly, 0, scanOnly.length, sink);
+        check(events.isEmpty(), "binev: no event on scan alone");
+        byte[] down = evRecord(InputEventParser.EV_KEY, 583, 1);
+        p.feed(down, 0, down.length, sink);
+        check(events.size() == 1 && events.get(0).equals("000c0547/0247"),
+                "binev: Netflix DOWN pairs with scan -> " + events);
+
+        // UP（value=0）と長押しリピート（value=2）は無視される
+        InputEventParser p2 = new InputEventParser();
+        byte[] upFrame = concat(
+                evRecord(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c04e6),
+                evRecord(InputEventParser.EV_KEY, 0x01e6, 0),
+                evRecord(InputEventParser.EV_MSC, InputEventParser.MSC_SCAN, 0x000c04e6),
+                evRecord(InputEventParser.EV_KEY, 0x01e6, 2));
+        p2.feed(upFrame, 0, upFrame.length, sink);
+        check(events.size() == 1, "binev: UP and autorepeat ignored");
+
+        // スキャンの無い DOWN は無視される
+        InputEventParser p3 = new InputEventParser();
+        p3.feed(down, 0, down.length, sink);
+        check(events.size() == 1, "binev: DOWN without scan ignored");
+
+        // MSC_SCAN 以外の EV_MSC は pending scan にならない
+        InputEventParser p4 = new InputEventParser();
+        byte[] otherMsc = concat(evRecord(InputEventParser.EV_MSC, 0x00, 0x000c0547), down);
+        p4.feed(otherMsc, 0, otherMsc.length, sink);
+        check(events.size() == 1, "binev: non-MSC_SCAN ignored");
+
+        // Hulu フレーム一括フィード
+        InputEventParser p5 = new InputEventParser();
+        byte[] hulu = huluFrame();
+        p5.feed(hulu, 0, hulu.length, sink);
+        check(events.size() == 2 && events.get(1).equals("000c04e6/01e6"),
+                "binev: Hulu frame -> " + events);
+
+        // チャンク境界がレコード境界と一致しない（7バイトずつ）でも解析できる
+        InputEventParser p6 = new InputEventParser();
+        byte[] two = concat(netflixFrame(), huluFrame());
+        for (int i = 0; i < two.length; i += 7) {
+            p6.feed(two, i, Math.min(7, two.length - i), sink);
+        }
+        check(events.size() == 4
+                && events.get(2).equals("000c0547/0247")
+                && events.get(3).equals("000c04e6/01e6"),
+                "binev: 7-byte chunked feed -> " + events);
+
+        // 1バイトずつでも解析できる
+        InputEventParser p7 = new InputEventParser();
+        byte[] nf = netflixFrame();
+        for (int i = 0; i < nf.length; i++) {
+            p7.feed(nf, i, 1, sink);
+        }
+        check(events.size() == 5 && events.get(4).equals("000c0547/0247"),
+                "binev: byte-by-byte feed");
+
+        // オフセット付きフィード（大きなバッファの一部）でも正しく読む
+        InputEventParser p8 = new InputEventParser();
+        byte[] padded = concat(new byte[]{9, 9, 9}, huluFrame(), new byte[]{7});
+        p8.feed(padded, 3, huluFrame().length, sink);
+        check(events.size() == 6 && events.get(5).equals("000c04e6/01e6"),
+                "binev: offset feed");
     }
 
     // ---------- 3.5) マーカー方式シェル ----------
@@ -410,12 +493,11 @@ public class TestMain {
                                 }
                                 new AdbMessage(AdbMessage.A_CLSE, serverStreamId, remote, (byte[]) null)
                                         .writeTo(out);
-                            } else if (dest.startsWith("shell:getevent")) {
-                                String lines = "/dev/input/event4: EV_MSC       MSC_SCAN             000c04e6\n"
-                                        + "/dev/input/event4: EV_KEY       01e6                 DOWN\n";
-                                new AdbMessage(AdbMessage.A_WRTE, serverStreamId, remote, lines)
+                            } else if (dest.equals("shell:cat /dev/input/event4")) {
+                                // 入力デバイスのバイナリストリームの模擬:
+                                // Hulu フレーム（バイナリ）を送り、ストリームは開いたままにする
+                                new AdbMessage(AdbMessage.A_WRTE, serverStreamId, remote, huluFrame())
                                         .writeTo(out);
-                                // ストリームは開いたままにする
                             }
                             break;
                         }
@@ -469,12 +551,12 @@ public class TestMain {
 
         CountDownLatch scanLatch = new CountDownLatch(1);
         AtomicReference<String> gotScan = new AtomicReference<>();
-        GeteventParser parser = new GeteventParser();
-        AdbConnection.Stream stream = conn.openStream("shell:getevent -l /dev/input/event4",
+        InputEventParser parser = new InputEventParser();
+        AdbConnection.Stream stream = conn.openStream("shell:cat /dev/input/event4",
                 new AdbConnection.StreamListener() {
                     @Override
                     public void onData(byte[] data, int off, int len) {
-                        parser.feed(data, off, len, (scan, keyName) -> {
+                        parser.feed(data, off, len, (scan, keyCode) -> {
                             gotScan.set(scan);
                             scanLatch.countDown();
                         });
@@ -484,7 +566,7 @@ public class TestMain {
                     public void onClose() {
                     }
                 }, 5000);
-        check(stream != null && stream.isOpen(), "mock: getevent stream open");
+        check(stream != null && stream.isOpen(), "mock: input stream open");
         check(scanLatch.await(5, TimeUnit.SECONDS), "mock: scan event received");
         check("000c04e6".equals(gotScan.get()), "mock: scan value");
 

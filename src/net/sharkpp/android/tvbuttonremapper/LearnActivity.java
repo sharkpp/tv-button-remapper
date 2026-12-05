@@ -13,8 +13,9 @@ import android.graphics.Color;
 import java.util.List;
 
 /**
- * ボタン追加（学習）: AdbManager の getevent ストリームから
- * 新しい MSC_SCAN を受け取り、マッピングを作成して編集画面へ進む。
+ * ボタン追加（学習）: AdbManager の入力ストリーム（cat のバイナリ
+ * レコード解析）から新しい MSC_SCAN を受け取り、マッピングを作成して
+ * 編集画面へ進む。画面下部にストリーム診断情報も表示する。
  * 30秒でタイムアウト。BACKでキャンセル（Activityを閉じるだけ）。
  */
 public class LearnActivity extends Activity {
@@ -46,11 +47,13 @@ public class LearnActivity extends Activity {
                 handler.postDelayed(() -> finish(), 1200);
                 return;
             }
-            boolean connected = AdbManager.get(LearnActivity.this).isConnected();
+            AdbManager mgr = AdbManager.get(LearnActivity.this);
+            boolean connected = mgr.isConnected();
             message.setText((connected
                     ? "リモコンのキーを押してください…"
                     : "ADB 未接続です。接続されるまで待っています…")
-                    + "\n残り " + (remain / 1000) + " 秒（BACKでキャンセル）");
+                    + "\n残り " + (remain / 1000) + " 秒（BACKでキャンセル）"
+                    + "\n\n［診断］" + mgr.inputDiagnosticsText());
             handler.postDelayed(this, 500);
         }
     };

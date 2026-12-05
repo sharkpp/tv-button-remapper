@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   AdbConnection conn = new AdbConnection("127.0.0.1", 5555, key, listener);
  *   conn.connect();               // ハンドシェイク完了までブロック
  *   String out = conn.execAndWait("id", 10000);
- *   AdbConnection.Stream s = conn.openStream("shell:getevent ...", listener);
+ *   AdbConnection.Stream s = conn.openStream("shell:cat ...", listener);
  */
 public final class AdbConnection {
 

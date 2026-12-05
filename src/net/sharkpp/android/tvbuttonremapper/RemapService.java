@@ -12,7 +12,7 @@ import android.os.IBinder;
 import android.util.Log;
 
 /**
- * 常駐サービス: ADB 接続と getevent 監視を維持し、
+ * 常駐サービス: ADB 接続と入力デバイス監視（cat のバイナリストリーム）を維持し、
  * 登録済みスキャンコードが来たら割当先アプリを起動する。
  */
 public class RemapService extends Service {

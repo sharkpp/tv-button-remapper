@@ -16,14 +16,19 @@ import android.widget.TextView;
 
 import net.sharkpp.android.tvbuttonremapper.adb.AdbConnection;
 
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * メイン画面:
  *  - ADB 接続状態（未接続時は tcpip 手順と鍵許可の案内）
  *  - グローバルキー受信コンポーネント一覧（dumpsys window policy を解析。
  *    切替はコンポーネント単位ではシェルから変更できないため、その受信先が
- *    属するパッケージ全体の無効化/有効化ボタン付き）
+ *    属するパッケージ全体を対象に、現在状態と反対の操作をする
+ *    トグルボタン1つを付ける。状態は一覧取得時と切替後に再取得する）
  *  - キーマッピング一覧（タップで編集へ）
  *  - ボタン追加
  */
@@ -31,9 +36,14 @@ public class MainActivity extends Activity {
 
     private LinearLayout root;
     private TextView connView;
+    private TextView diagView;
     private LinearLayout globalKeyContainer;
     private List<String[]> globalKeys; // [keyName, component]
     private boolean fetchingKeys = false;
+    /** パッケージごとの現在状態（一覧取得時／切替後に dumpsys package で再取得）。 */
+    private final Map<String, GlobalKeys.PackageState> packageStates = new HashMap<>();
+    /** 状態取得中のパッケージ。 */
+    private final Set<String> statePending = new LinkedHashSet<>();
 
     private final AdbManager.StateListener stateListener = (state, detail) -> {
         updateConnView(state, detail);
@@ -89,6 +99,8 @@ public class MainActivity extends Activity {
         root.addView(text("■ ADB 接続状態", 20, Color.rgb(230, 170, 40)));
         connView = text("", 15, Color.LTGRAY);
         root.addView(connView);
+        diagView = text("", 13, Color.GRAY);
+        root.addView(diagView);
         AdbManager mgr = AdbManager.get(this);
         updateConnView(mgr.state(), mgr.stateDetail());
 
@@ -115,6 +127,9 @@ public class MainActivity extends Activity {
     }
 
     private void updateConnView(AdbManager.State state, String detail) {
+        if (diagView != null) {
+            diagView.setText("［診断］" + AdbManager.get(this).inputDiagnosticsText());
+        }
         if (connView == null) return;
         String s;
         switch (state) {
@@ -156,6 +171,34 @@ public class MainActivity extends Activity {
             }
             globalKeys = GlobalKeys.parse(result);
             renderGlobalKeys();
+            fetchAllPackageStates();
+        });
+    }
+
+    /** 一覧に登場する全パッケージ（重複除き）の現在状態を取得する。 */
+    private void fetchAllPackageStates() {
+        if (globalKeys == null) return;
+        Set<String> pkgs = new LinkedHashSet<>();
+        for (String[] e : globalKeys) pkgs.add(GlobalKeys.packageOf(e[1]));
+        for (String pkg : pkgs) fetchPackageState(pkg);
+    }
+
+    /**
+     * パッケージの現在状態を `dumpsys package` で取得し、表示を更新する。
+     * 一覧取得時と、トグル操作のダイアログを閉じた後に呼ばれる。
+     * 同じパッケージの行はすべて同じ状態表示になる（再描画で一括更新）。
+     */
+    private void fetchPackageState(final String pkg) {
+        AdbManager mgr = AdbManager.get(this);
+        if (!mgr.isConnected()) return;
+        if (!statePending.add(pkg)) return; // 取得中なら二重に投げない
+        mgr.execMarkedAsync("dumpsys package " + pkg, dump -> {
+            statePending.remove(pkg);
+            GlobalKeys.PackageState st = dump == null
+                    ? GlobalKeys.PackageState.UNKNOWN
+                    : GlobalKeys.verifyPackageState(dump.output).status;
+            packageStates.put(pkg, st);
+            renderGlobalKeys();
         });
     }
 
@@ -181,28 +224,54 @@ public class MainActivity extends Activity {
             globalKeyContainer.addView(text(
                     "切替対象はこの受信先が属するパッケージ全体です: " + pkg,
                     12, Color.rgb(230, 200, 90)));
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            Button disable = button("このパッケージ全体を無効化");
-            disable.setOnClickListener(v -> runPackageToggle(pkg, true));
-            Button enable = button("有効化（戻す）");
-            enable.setOnClickListener(v -> runPackageToggle(pkg, false));
-            row.addView(disable, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            row.addView(enable, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            globalKeyContainer.addView(row);
+
+            GlobalKeys.PackageState st = packageStates.get(pkg);
+            boolean pending = statePending.contains(pkg);
+            if (st == null && pending) {
+                globalKeyContainer.addView(text("現在の状態: 取得中…", 14, Color.GRAY));
+            } else if (st == GlobalKeys.PackageState.ENABLED_OR_DEFAULT) {
+                globalKeyContainer.addView(text("現在の状態: 有効",
+                        14, Color.rgb(120, 220, 120)));
+                Button toggle = button("このパッケージ全体を無効化する");
+                toggle.setOnClickListener(v -> runPackageToggle(pkg, true));
+                globalKeyContainer.addView(toggle);
+            } else if (st == GlobalKeys.PackageState.DISABLED_USER) {
+                globalKeyContainer.addView(text("現在の状態: 無効（ユーザー無効化）",
+                        14, Color.rgb(230, 130, 130)));
+                Button toggle = button("このパッケージ全体を有効化する（戻す）");
+                toggle.setOnClickListener(v -> runPackageToggle(pkg, false));
+                globalKeyContainer.addView(toggle);
+            } else {
+                // 状態不明: 片方の操作だけ出すと、実際は無効化済みの
+                // パッケージを「戻す」手段が画面から消えてしまうため、
+                // 従来どおり両方のボタンを出す（フォールバック）。
+                globalKeyContainer.addView(text(
+                        "現在の状態: 不明（取得できませんでした）",
+                        14, Color.rgb(230, 200, 90)));
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                Button disable = button("このパッケージ全体を無効化");
+                disable.setOnClickListener(v -> runPackageToggle(pkg, true));
+                Button enable = button("有効化（戻す）");
+                enable.setOnClickListener(v -> runPackageToggle(pkg, false));
+                row.addView(disable, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                row.addView(enable, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                globalKeyContainer.addView(row);
+            }
         }
         globalKeyContainer.addView(text(
                 "※ コンポーネント単位の状態変更はシェル権限ではできないため、切替は "
                         + "パッケージ全体に対して行います。同じパッケージが複数の行に "
                         + "出ている場合（例: com.sony.dtv.sonyvendorservice は "
-                        + "BUTTON_4/8/9 の3行）、どの行で操作しても対象は同一パッケージです。"
+                        + "BUTTON_4/8/9 の3行）、どの行で操作しても対象は同一パッケージで、"
+                        + "状態表示も連動して更新されます。"
                         + "無効化すると、そのパッケージの他機能も含めて全体が止まります"
                         + "（元のキー動作＝アプリ起動や Play ストア表示も止まります）。"
-                        + "「有効化（戻す）」でいつでも元に戻せます。"
+                        + "「有効化する（戻す）」でいつでも元に戻せます。"
                         + "切替を実行すると、実際のコマンド・出力・状態が変わったかの "
-                        + "検証結果をダイアログで表示します。",
+                        + "検証結果をダイアログで表示し、閉じると状態表示を再取得します。",
                 12, Color.GRAY));
     }
 
@@ -216,18 +285,21 @@ public class MainActivity extends Activity {
     private void runPackageToggle(final String pkg, final boolean disable) {
         final String label = disable ? "無効化" : "有効化";
         final String command = GlobalKeys.toggleCommand(pkg, disable);
+        // ダイアログを閉じたら対象パッケージの状態を再取得して表示を更新する
+        // （同じパッケージの他行も再描画で連動する）。
+        final Runnable refreshState = () -> fetchPackageState(pkg);
         AdbManager mgr = AdbManager.get(this);
         if (!mgr.isConnected()) {
             showResultDialog(label + "できませんでした",
                     "ADB 未接続のため実行できませんでした。\n\n対象パッケージ:\n" + pkg
-                            + "\n\n実行予定コマンド:\n" + command);
+                            + "\n\n実行予定コマンド:\n" + command, refreshState);
             return;
         }
         mgr.execMarkedAsync(command, exec -> {
             if (exec == null) {
                 showResultDialog(label + "に失敗しました",
                         "ADB 未接続のため実行できませんでした。\n\n対象パッケージ:\n" + pkg
-                                + "\n\n実行コマンド:\n" + command);
+                                + "\n\n実行コマンド:\n" + command, refreshState);
                 return;
             }
             mgr.execMarkedAsync("dumpsys package " + pkg, dump -> {
@@ -282,13 +354,18 @@ public class MainActivity extends Activity {
                                 + "出力が途中で切れている可能性があります）");
                     }
                 }
-                showResultDialog(label + "の結果", msg.toString());
+                showResultDialog(label + "の結果", msg.toString(), refreshState);
             });
         });
     }
 
     /** 結果表示用ダイアログ。OK を押すまで残り、本文はスクロールできる。 */
     private void showResultDialog(String title, String message) {
+        showResultDialog(title, message, null);
+    }
+
+    /** onDismiss はダイアログが閉じた後にメインスレッドで呼ばれる（任意）。 */
+    private void showResultDialog(String title, String message, Runnable onDismiss) {
         if (isFinishing()) return;
         TextView body = new TextView(this);
         body.setText(message);
@@ -302,6 +379,9 @@ public class MainActivity extends Activity {
                 .setView(sv)
                 .setPositiveButton("OK", null)
                 .create();
+        if (onDismiss != null) {
+            dialog.setOnDismissListener(d -> onDismiss.run());
+        }
         dialog.show();
         android.widget.Button ok = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         if (ok != null) ok.requestFocus();
