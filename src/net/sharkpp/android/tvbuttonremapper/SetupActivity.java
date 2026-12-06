@@ -454,7 +454,8 @@ public class SetupActivity extends Activity {
                         + "「常に許可する」にチェックして許可する";
             }
             if (Settings.debugMode(this)) {
-                s += "\n\n［接続統計］" + AdbManager.get(this).debugStatsText();
+                s += "\n\n［接続統計］" + AdbManager.get(this).debugStatsText()
+                        + "\n［イベント履歴］\n" + EventLog.text(this);
             }
             step1Detail.setText(s);
         }

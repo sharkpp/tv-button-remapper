@@ -82,6 +82,11 @@ public class RemapService extends Service {
     /** タスク終了時の復活アラームまでの遅延。 */
     private static final long REVIVE_AFTER_TASK_REMOVED_MS = 10_000;
 
+    /** 次のハートビートアラームを予約する（ReviveReceiver の自己連鎖用）。 */
+    public static void scheduleHeartbeat(Context ctx) {
+        scheduleRevive(ctx, HEARTBEAT_MS);
+    }
+
     /**
      * 復活アラームを予約する（同じ PendingIntent で上書きされるため多重化しない）。
      * アラームが発火すると ReviveReceiver がサービス開始を試みる。
@@ -126,16 +131,35 @@ public class RemapService extends Service {
         }
     }
 
+    /**
+     * 画面 ON（テレビの電源投入）の受け口。プロセスが生きているのに
+     * 接続が止まっている場合の復帰キックと、診断用の記録を兼ねる。
+     * プロセス自体が終了させられている場合は登録自体が無いため、
+     * イベント履歴に SCREEN_ON が残っているかどうかで
+     * 「プロセスは生きていたか」を切り分けられる。
+     */
+    private final android.content.BroadcastReceiver screenOnReceiver =
+            new android.content.BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    EventLog.record(RemapService.this, "SCREEN_ON");
+                    AdbManager.get(RemapService.this).start();
+                }
+            };
+
     @Override
     public void onCreate() {
         super.onCreate();
         AdbManager.recordServiceStart(this);
+        EventLog.record(this, "SERVICE_CREATE");
         createChannel();
         startForeground(NOTIFICATION_ID, buildNotification(AdbManager.State.DISCONNECTED));
         AdbManager mgr = AdbManager.get(this);
         mgr.addScanListener(scanListener);
         mgr.addStateListener(stateListener);
         mgr.start();
+        registerReceiver(screenOnReceiver,
+                new android.content.IntentFilter(Intent.ACTION_SCREEN_ON));
     }
 
     @Override
@@ -154,6 +178,10 @@ public class RemapService extends Service {
 
     @Override
     public void onDestroy() {
+        try {
+            unregisterReceiver(screenOnReceiver);
+        } catch (Exception ignored) {
+        }
         AdbManager mgr = AdbManager.get(this);
         mgr.removeScanListener(scanListener);
         mgr.removeStateListener(stateListener);

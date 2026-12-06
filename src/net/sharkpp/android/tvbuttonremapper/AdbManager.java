@@ -250,6 +250,7 @@ public final class AdbManager {
         p.edit().putLong("connects", p.getLong("connects", 0) + 1)
                 .putLong("last_connected_at", System.currentTimeMillis())
                 .apply();
+        EventLog.record(appCtx, "CONNECTED");
     }
 
     private void recordDisconnected() {
@@ -257,12 +258,14 @@ public final class AdbManager {
         p.edit().putLong("disconnects", p.getLong("disconnects", 0) + 1)
                 .putLong("last_disconnected_at", System.currentTimeMillis())
                 .apply();
+        EventLog.record(appCtx, "DISCONNECTED");
     }
 
     private void recordAuthRequired() {
         statsPrefs().edit()
                 .putLong("last_auth_required_at", System.currentTimeMillis())
                 .apply();
+        EventLog.record(appCtx, "AUTH_REQUIRED");
     }
 
     /** デバッグ表示用の接続統計テキスト。 */

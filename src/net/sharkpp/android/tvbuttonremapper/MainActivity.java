@@ -123,7 +123,8 @@ public class MainActivity extends Activity implements UiKit.MenuHost {
         if (diagView != null) {
             AdbManager mgr = AdbManager.get(this);
             diagView.setText("［診断］" + mgr.inputDiagnosticsText()
-                    + "\n［接続統計］" + mgr.debugStatsText());
+                    + "\n［接続統計］" + mgr.debugStatsText()
+                    + "\n［イベント履歴］\n" + EventLog.text(this));
         }
         if (connView == null) return;
         switch (state) {
