@@ -25,7 +25,29 @@ public class RemapService extends Service {
     private String lastScan = null;
     private long lastScanAt = 0;
 
+    /** 「押したときだけ抑制」で、抑制を解除するまでの時間（トースト表示時間より長く取る）。 */
+    private static final long TOAST_RESTORE_MS = 3500;
+
+    private final android.os.Handler mainHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+
+    /** 抑制の一時解除。モードが変わっていたら何もしない。 */
+    private final Runnable toastRestoreRunnable = () -> {
+        if (Settings.toastSuppressMode(this) == Settings.TOAST_MODE_ON_PRESS) {
+            ToastSuppressor.apply(this, false);
+        }
+    };
+
     private final AdbManager.ScanListener scanListener = (scan, keyName) -> {
+        // トースト抑制（押したときだけ）: システムのトースト表示と
+        // 競争になるため、起動処理より先に抑制をかける。押すたびに
+        // 解除タイマーを引き直す（デバウンスより前で処理する）。
+        if (Settings.toastSuppressMode(this) == Settings.TOAST_MODE_ON_PRESS
+                && ServiceButtons.isServiceScan(scan)) {
+            ToastSuppressor.apply(this, true);
+            mainHandler.removeCallbacks(toastRestoreRunnable);
+            mainHandler.postDelayed(toastRestoreRunnable, TOAST_RESTORE_MS);
+        }
         long now = System.currentTimeMillis();
         if (scan.equals(lastScan) && now - lastScanAt < DEBOUNCE_MS) return;
         lastScan = scan;
@@ -37,7 +59,14 @@ public class RemapService extends Service {
         }
     };
 
-    private final AdbManager.StateListener stateListener = (state, detail) -> updateNotification(state);
+    private final AdbManager.StateListener stateListener = (state, detail) -> {
+        updateNotification(state);
+        if (state == AdbManager.State.CONNECTED) {
+            // 接続が張れたタイミングで抑制モードを反映する
+            // （常時=抑制、それ以外は解除状態に初期化する）
+            ToastSuppressor.applyForMode(this);
+        }
+    };
 
     public static void start(Context ctx) {
         Intent it = new Intent(ctx, RemapService.class);

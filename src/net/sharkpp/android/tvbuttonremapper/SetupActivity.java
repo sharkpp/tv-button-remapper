@@ -137,33 +137,34 @@ public class SetupActivity extends Activity {
         root.addView(powerBtn);
         updatePowerView();
 
+        // ---- トースト抑制 ----
+        root.addView(UiKit.text(this, "トースト抑制", 18, Color.WHITE));
+        root.addView(UiKit.text(this,
+                "サービスボタンを押したときに出る「アプリが無効に設定"
+                        + "されているため、使用できません」はシステムが出す"
+                        + "トーストで、パッケージの状態では消せなかった。"
+                        + "描画側（SystemUI）のトースト表示を止めることで"
+                        + "抑制できる（実機確認済み）。",
+                14, Color.LTGRAY));
+        toastModeView = UiKit.text(this, "", 15, Color.LTGRAY);
+        root.addView(toastModeView);
+        Button toastOffBtn = UiKit.button(this, "抑制しない");
+        toastOffBtn.setOnClickListener(v -> setToastMode(Settings.TOAST_MODE_OFF));
+        root.addView(toastOffBtn);
+        Button toastAlwaysBtn = UiKit.button(this, "常時抑制する");
+        toastAlwaysBtn.setOnClickListener(v -> setToastMode(Settings.TOAST_MODE_ALWAYS));
+        root.addView(toastAlwaysBtn);
+        Button toastPressBtn = UiKit.button(this, "ボタンを押したときだけ抑制する");
+        toastPressBtn.setOnClickListener(v -> setToastMode(Settings.TOAST_MODE_ON_PRESS));
+        root.addView(toastPressBtn);
+        updateToastModeView();
+
         // ---- デバッグ: トーストの発生元調査 ----
         if (Settings.debugMode(this)) {
             Button huntBtn = UiKit.button(this,
                     "【デバッグ】トーストの発生元を調べる");
             huntBtn.setOnClickListener(v -> startToastHunt());
             root.addView(huntBtn);
-
-            // ---- デバッグ（実験）: トースト表示の抑制 ----
-            // トーストはシステム（pkg=android）が出し、Android 11 以降は
-            // SystemUI が描画する。SystemUI の TOAST_WINDOW appops を
-            // deny にすると描画側で止まる可能性がある（未確認の実験）。
-            // 効く場合は他のアプリのトーストも出なくなる点に注意。
-            root.addView(UiKit.text(this,
-                    "【デバッグ・実験】トーストはシステムが出しているため、"
-                            + "パッケージの状態を変えても消えなかった。"
-                            + "描画側（SystemUI）のトースト表示を appops で"
-                            + "止める実験。効く場合、他のアプリのトーストも"
-                            + "表示されなくなる。",
-                    13, Color.LTGRAY));
-            Button toastDenyBtn = UiKit.button(this,
-                    "【デバッグ・実験】トースト表示の抑制を試す");
-            toastDenyBtn.setOnClickListener(v -> setToastSuppression(true));
-            root.addView(toastDenyBtn);
-            Button toastAllowBtn = UiKit.button(this,
-                    "【デバッグ・実験】トースト表示の抑制を戻す");
-            toastAllowBtn.setOnClickListener(v -> setToastSuppression(false));
-            root.addView(toastAllowBtn);
         }
 
         ScrollView sv = new ScrollView(this);
@@ -174,30 +175,51 @@ public class SetupActivity extends Activity {
         updateStep2View();
     }
 
-    /** （実験）SystemUI の TOAST_WINDOW appops を切り替える。 */
-    private void setToastSuppression(boolean deny) {
-        String command = "cmd appops set com.android.systemui TOAST_WINDOW "
-                + (deny ? "deny" : "allow");
-        AdbManager.get(this).execMarkedAsync(command, r -> {
-            StringBuilder detail = new StringBuilder();
-            detail.append("実行コマンド:\n").append(command).append("\n\n");
-            if (r != null) {
-                detail.append("終了コード: ")
-                        .append(r.markerSeen ? r.exitCode : "（未確認）")
-                        .append("\n出力: ")
-                        .append(r.output.trim().isEmpty()
-                                ? "（なし）" : r.output.trim());
-            }
-            UiKit.showResult(this, "実行しました",
-                    deny
-                            ? "抑制を設定しました。サービスボタンを押して、"
-                                    + "トーストが出るか確認してください。"
-                                    + "出なくなった場合、この設定が効いて"
-                                    + "います（他のアプリのトーストも出なく"
-                                    + "なります）。"
-                            : "抑制を解除しました。",
-                    detail.toString());
-        });
+    /** トースト抑制モードの表示を更新する。 */
+    private void updateToastModeView() {
+        if (toastModeView == null) return;
+        String label;
+        switch (Settings.toastSuppressMode(this)) {
+            case Settings.TOAST_MODE_ALWAYS:
+                label = "現在の設定: 常時抑制";
+                break;
+            case Settings.TOAST_MODE_ON_PRESS:
+                label = "現在の設定: ボタンを押したときだけ抑制";
+                break;
+            default:
+                label = "現在の設定: 抑制しない";
+                break;
+        }
+        toastModeView.setText(label);
+    }
+
+    /** トースト抑制モードを変更し、即時に反映する。 */
+    private void setToastMode(int mode) {
+        Settings.setToastSuppressMode(this, mode);
+        ToastSuppressor.applyForMode(this);
+        updateToastModeView();
+        String msg;
+        switch (mode) {
+            case Settings.TOAST_MODE_ALWAYS:
+                msg = "常時抑制にしました。この間、他のアプリのトーストも"
+                        + "表示されなくなります。";
+                break;
+            case Settings.TOAST_MODE_ON_PRESS:
+                msg = "ボタンを押したときだけ抑制するようにしました。"
+                        + "押下の検知と同時に抑制をかけるため、タイミングに"
+                        + "よっては一瞬表示されることがあります。その場合は"
+                        + "「常時抑制」を使ってください。";
+                break;
+            default:
+                msg = "抑制をやめました。トーストは表示されるように"
+                        + "なります。";
+                break;
+        }
+        UiKit.showResult(this, "設定しました", msg,
+                AdbManager.get(this).isConnected()
+                        ? ""
+                        : "※ ADB 未接続のため、抑制の切り替えは次回接続時に"
+                                + "反映されます。");
     }
 
     /** 開発者向けオプション画面を開く（PC を使わず TV 上で設定するため）。 */
@@ -342,6 +364,7 @@ public class SetupActivity extends Activity {
     }
 
     private TextView powerView;
+    private TextView toastModeView;
 
     private boolean isIgnoringBattery() {
         android.os.PowerManager pm = (android.os.PowerManager)

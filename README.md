@@ -34,6 +34,29 @@ X90J のサービスボタンは、Android のキーコードでは大半が同�
 マッピングはアプリ内部ストレージ（`filesDir/mappings.json`）に保存します。
 v1 の「別デーモンスクリプト＋ファイルブリッジ」構成は v2 で廃止しました。
 
+### v3.8 での変更
+
+v3.7 のデバッグ実験（SystemUI の TOAST_WINDOW appops を deny）が
+実機で効いたため、正式な設定に昇格させた版。ユーザーの要望で
+「ボタンを押したタイミングだけ抑制」モードも追加。
+
+- **トースト抑制を設定として追加**（セットアップ画面、通常モード
+  でも表示）: モードは3つから選べる
+  - 抑制しない
+  - 常時抑制する（従来の実験と同じ。他のアプリのトーストも
+    出なくなる）
+  - **ボタンを押したときだけ抑制する**: サービスボタンの押下を
+    検知した瞬間に抑制をかけ、3.5 秒後に自動で戻す。他のアプリの
+    トーストへの影響を最小化できる。ただしシステムのトースト
+    表示と競争になるため、タイミングによっては一瞬出る可能性が
+    ある（その場合は常時抑制を使う）
+- 抑制のトリガー判定には実機で測定した 8 ボタンのスキャンコード
+  （ServiceButtons クラス）を使い、起動処理より先に抑制コマンドを
+  発行する。ADB 接続が張れたタイミングでもモードを反映する
+  （常時=deny、それ以外は allow に初期化）
+- v3.7 のデバッグ用 appops 実験ボタンは、この設定に置き換えて削除
+- 単体テスト 145 件合格（ServiceButtons の判定テストを追加）
+
 ### v3.7 での変更
 
 実機フィードバック（ユーザー削除方式でもトーストが消えない／省電力
@@ -559,6 +582,7 @@ javac -encoding UTF-8 -d /tmp/adbtest \
   src/net/sharkpp/android/tvbuttonremapper/GlobalKeys.java \
   src/net/sharkpp/android/tvbuttonremapper/KeyNames.java \
   src/net/sharkpp/android/tvbuttonremapper/ToastHunt.java \
+  src/net/sharkpp/android/tvbuttonremapper/ServiceButtons.java \
   $(find src -path '*adb*' -name '*.java') test/TestMain.java
 java -cp /tmp/adbtest TestMain
 ```

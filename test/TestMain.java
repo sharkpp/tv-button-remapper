@@ -1,5 +1,6 @@
 import net.sharkpp.android.tvbuttonremapper.GlobalKeys;
 import net.sharkpp.android.tvbuttonremapper.KeyNames;
+import net.sharkpp.android.tvbuttonremapper.ServiceButtons;
 import net.sharkpp.android.tvbuttonremapper.ToastHunt;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbConnection;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbKey;
@@ -51,6 +52,7 @@ public class TestMain {
         testGlobalKeys();
         testKeyNames();
         testToastHunt();
+        testServiceButtons();
         testMockServer();
         System.out.println("\nALL TESTS PASSED (" + passed + " checks)");
     }
@@ -693,6 +695,27 @@ public class TestMain {
     }
 
     // ---------- トースト発生元調査 ----------
+
+    // ---------- サービスボタンのスキャンコード判定 ----------
+
+    static void testServiceButtons() {
+        // 実機で測定した 8 ボタン分すべてがサービスボタンとして判定される
+        String[] scans = {
+                "000c04e6", "000c0547", "000c04e8", "000c04ea",
+                "000c04e7", "000c04e9", "000c04e5", "000c04ed",
+        };
+        for (String s : scans) {
+            check(ServiceButtons.isServiceScan(s), "service scan: " + s);
+        }
+        check(!ServiceButtons.isServiceScan("000c0224"),
+                "service scan: BACK is not a service button");
+        check(!ServiceButtons.isServiceScan("00000000"),
+                "service scan: zero is not a service button");
+        check(!ServiceButtons.isServiceScan(null),
+                "service scan: null is false");
+        check(ServiceButtons.isServiceScan("000C04E6"),
+                "service scan: uppercase also matches");
+    }
 
     static void testToastHunt() {
         String dump =
