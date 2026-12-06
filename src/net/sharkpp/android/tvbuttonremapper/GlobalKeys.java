@@ -102,9 +102,26 @@ public final class GlobalKeys {
         return "pm disable-user --user 0 " + pkg;
     }
 
-    /** 有効化。unhide と enable の両方を行い、どちらの無効化方式でも戻す。 */
+    /**
+     * 無効化の第2手段（ユーザー削除方式）。`pm uninstall --user 0` で
+     * User 0 からパッケージを取り除く。システムアプリはイメージ側に
+     * 実体が残るため、`cmd package install-existing` で復元できる。
+     * 「無効」ではなく「そのユーザーには存在しない」状態になるため、
+     * 無効化状態を理由にシステムが出すトーストも出ない見込み。
+     */
+    public static String uninstallUserCommand(String pkg) {
+        return "pm uninstall --user 0 " + pkg;
+    }
+
+    /**
+     * 有効化。unhide・install-existing・enable をすべて行い、
+     * どの無効化方式で無効化されていても戻せるようにする
+     * （不要なコマンドはエラー表示だけで害はない）。
+     */
     public static String enableCommand(String pkg) {
-        return "pm unhide " + pkg + "; pm enable --user 0 " + pkg;
+        return "pm unhide " + pkg
+                + "; cmd package install-existing --user 0 " + pkg
+                + "; pm enable --user 0 " + pkg;
     }
 
     /**
@@ -137,11 +154,14 @@ public final class GlobalKeys {
     }
 
     /** パッケージの User 0 における有効状態の判定結果。 */
-    public enum PackageState { DISABLED_USER, HIDDEN, ENABLED_OR_DEFAULT, NOT_FOUND, UNKNOWN }
+    public enum PackageState {
+        DISABLED_USER, HIDDEN, NOT_INSTALLED_USER, ENABLED_OR_DEFAULT, NOT_FOUND, UNKNOWN
+    }
 
     /** 「無効化されている」とみなせる状態か（セットアップ判定・トグル表示用）。 */
     public static boolean isDisabledLike(PackageState status) {
-        return status == PackageState.DISABLED_USER || status == PackageState.HIDDEN;
+        return status == PackageState.DISABLED_USER || status == PackageState.HIDDEN
+                || status == PackageState.NOT_INSTALLED_USER;
     }
 
     public static final class PackageStateResult {
@@ -176,6 +196,9 @@ public final class GlobalKeys {
      * `User 0: ... enabled=<n>` 行の <n> を読む
      * （0=DEFAULT, 1=ENABLED, 2=DISABLED, 3=DISABLED_USER）。
      * - DISABLED_USER: enabled=3（pm disable-user で無効化された状態）
+     * - NOT_INSTALLED_USER: 同じ行に installed=false がある
+     *   （pm uninstall --user 0 で User 0 から取り除かれた状態。
+     *   enabled 値より優先して判定する）
      * - HIDDEN: 同じ行に hidden=true がある（pm hide で無効化された状態。
      *   enabled 値より優先して判定する）
      * - ENABLED_OR_DEFAULT: enabled=0 または 1
@@ -210,6 +233,12 @@ public final class GlobalKeys {
                     value = Integer.parseInt(m.group(1));
                 } catch (NumberFormatException e) {
                     continue;
+                }
+                // User 0 にインストールされていない（pm uninstall --user 0 の
+                // 状態）は、enabled 値より優先して判定する
+                if (line.contains("installed=false")) {
+                    return new PackageStateResult(
+                            PackageState.NOT_INSTALLED_USER, value, line.trim());
                 }
                 boolean hidden = false;
                 Matcher hm = HIDDEN_FLAG.matcher(line);

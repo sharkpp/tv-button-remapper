@@ -525,10 +525,14 @@ public class TestMain {
                         .equals("pm disable-user --user 0 " + pkg),
                 "toggle: disableUserCommand fallback");
         check(GlobalKeys.toggleCommand(pkg, false)
-                        .equals("pm unhide " + pkg + "; pm enable --user 0 " + pkg),
-                "toggle: enable is unhide + enable");
+                        .equals("pm unhide " + pkg
+                                + "; cmd package install-existing --user 0 " + pkg
+                                + "; pm enable --user 0 " + pkg),
+                "toggle: enable is unhide + install-existing + enable");
         check(GlobalKeys.enableCommand(pkg)
-                        .equals("pm unhide " + pkg + "; pm enable --user 0 " + pkg),
+                        .equals("pm unhide " + pkg
+                                + "; cmd package install-existing --user 0 " + pkg
+                                + "; pm enable --user 0 " + pkg),
                 "toggle: enableCommand");
 
         // パッケージ状態の検証: dumpsys package の `User 0: ... enabled=<n>` を読む。
@@ -591,7 +595,23 @@ public class TestMain {
         check(GlobalKeys.verifyPackageState(dumpHiddenDisabled).status
                 == GlobalKeys.PackageState.HIDDEN,
                 "pkgstate: hidden wins over enabled=3");
-        // isDisabledLike: DISABLED_USER と HIDDEN のみ true
+        // installed=false の行は NOT_INSTALLED_USER（pm uninstall --user 0 の
+        // 状態）。enabled 値より優先して判定する。
+        String dumpUninstalled = "Packages:\n"
+                + "  Package [com.sony.dtv.sonyvendorservice] (abc):\n"
+                + "    User 0: ceDataInode=0 installed=false hidden=false enabled=0\n";
+        GlobalKeys.PackageStateResult un = GlobalKeys.verifyPackageState(dumpUninstalled);
+        check(un.status == GlobalKeys.PackageState.NOT_INSTALLED_USER,
+                "pkgstate: installed=false is NOT_INSTALLED_USER");
+        check(GlobalKeys.isDisabledLike(GlobalKeys.PackageState.NOT_INSTALLED_USER),
+                "pkgstate: isDisabledLike NOT_INSTALLED_USER");
+        // コマンド文字列
+        check(GlobalKeys.uninstallUserCommand("com.x")
+                        .equals("pm uninstall --user 0 com.x"),
+                "pkgstate: uninstall-user command");
+        check(GlobalKeys.enableCommand("com.x").contains("install-existing"),
+                "pkgstate: enable command restores uninstalled package");
+        // isDisabledLike: 無効化とみなせる状態のみ true
         check(GlobalKeys.isDisabledLike(GlobalKeys.PackageState.DISABLED_USER),
                 "pkgstate: isDisabledLike DISABLED_USER");
         check(GlobalKeys.isDisabledLike(GlobalKeys.PackageState.HIDDEN),

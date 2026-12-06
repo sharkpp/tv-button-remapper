@@ -93,7 +93,11 @@ public class EditActivity extends Activity {
         appRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
         iconView = new ImageView(this);
         int iconSize = (int) (56 * getResources().getDisplayMetrics().density);
-        appRow.addView(iconView, new LinearLayout.LayoutParams(iconSize, iconSize));
+        LinearLayout.LayoutParams iconLp =
+                new LinearLayout.LayoutParams(iconSize, iconSize);
+        // アイコンとアプリ名がくっついて見えないよう右に余白を取る
+        iconLp.rightMargin = (int) (12 * getResources().getDisplayMetrics().density);
+        appRow.addView(iconView, iconLp);
         pkgView = UiKit.text(this, "", 16, Color.WHITE);
         appRow.addView(pkgView);
         root.addView(appRow);

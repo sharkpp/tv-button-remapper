@@ -2,10 +2,8 @@ package net.sharkpp.android.tvbuttonremapper;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
-import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.widget.Button;
@@ -16,26 +14,25 @@ import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
  * ボタン追加画面（ホーム）:
- *  - ヘッダー（アプリ名・アプリ ID・ハンバーガーメニュー）
+ *  - ヘッダー（アプリ名・画面名・ハンバーガーメニュー）
  *  - ADB 接続状態（1行のみ。診断などの細かい表示はデバッグモード時のみ）
  *  - 「ボタン追加」を先頭に置き、その下にキーマッピング一覧
  *    （割当先アプリのアイコンと名前を表示、タップで編集へ）
  * セットアップが完了していれば起動時はこの画面が出る。未完了なら
  * 初回起動時にセットアップ画面へ誘導する（メニューからも開ける）。
- * 設定のインポート／エクスポートはメニューから（SAF、使えない環境では
- * アプリ専用フォルダのファイルにフォールバック）。
+ * 設定のインポート／エクスポートはメニューから。この TV にはファイル
+ * 選択画面（SAF）を扱えるアプリが無いため、Download フォルダ
+ * （ADB 経由でコピー／読み取り）とアプリ専用フォルダを使う。
  */
 public class MainActivity extends Activity implements UiKit.MenuHost {
 
-    private static final int REQ_EXPORT = 2001;
-    private static final int REQ_IMPORT = 2002;
     private static final String EXPORT_FILE_NAME = "tv-button-remapper-settings.json";
+    private static final String DOWNLOAD_PATH = "/sdcard/Download/" + EXPORT_FILE_NAME;
 
     /** このプロセスでセットアップ画面への自動誘導を済ませたか。 */
     private static boolean routedToSetup = false;
@@ -174,80 +171,83 @@ public class MainActivity extends Activity implements UiKit.MenuHost {
     }
 
     // ---------- インポート／エクスポート ----------
+    // この TV にはファイル選択画面（SAF）を扱えるアプリが無く、SAF の
+    // インテントを出すと「これを実行できるアプリケーションがありません」
+    // というシステムトーストだけが出て何も起きない。そのため SAF は
+    // 使わず、Download フォルダ（ADB 経由）とアプリ専用フォルダを使う。
 
     @Override
     public void onExportRequested() {
-        Intent it = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        it.addCategory(Intent.CATEGORY_OPENABLE);
-        it.setType("application/json");
-        it.putExtra(Intent.EXTRA_TITLE, EXPORT_FILE_NAME);
-        // この TV にはファイル選択画面（DocumentsUI）を扱えるアプリが
-        // 無いことがある。その場合は例外にならずシステムのトースト
-        // （「これを実行できるアプリケーションがありません」）だけが
-        // 出ることがあるため、起動前にハンドラの有無を判定する。
-        if (it.resolveActivity(getPackageManager()) == null) {
-            exportToFallbackFile();
-            return;
-        }
-        try {
-            startActivityForResult(it, REQ_EXPORT);
-        } catch (ActivityNotFoundException e) {
-            exportToFallbackFile();
-        }
-    }
-
-    @Override
-    public void onImportRequested() {
-        Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        it.addCategory(Intent.CATEGORY_OPENABLE);
-        it.setType("*/*");
-        if (it.resolveActivity(getPackageManager()) == null) {
-            importFromFallbackFile();
-            return;
-        }
-        try {
-            startActivityForResult(it, REQ_IMPORT);
-        } catch (ActivityNotFoundException e) {
-            importFromFallbackFile();
-        }
-    }
-
-    /** SAF が使えない環境向け: アプリ専用フォルダへ書き出す。 */
-    private void exportToFallbackFile() {
         File dir = getExternalFilesDir(null);
         if (dir == null) {
             UiKit.showResult(this, "エクスポートに失敗",
                     "保存先フォルダを取得できませんでした。", "");
             return;
         }
-        File f = new File(dir, EXPORT_FILE_NAME);
+        final File f = new File(dir, EXPORT_FILE_NAME);
         try {
             FileOutputStream out = new FileOutputStream(f, false);
             out.write(MappingStore.toJson(MappingStore.load(this))
                     .getBytes(StandardCharsets.UTF_8));
             out.close();
-            UiKit.showResult(this, "エクスポートしました",
-                    "設定を書き出しました。\n保存先: " + f.getAbsolutePath(),
-                    "ファイル選択画面を使えるアプリが無いため、アプリ専用"
-                            + "フォルダに書き出しました。");
         } catch (Exception e) {
             UiKit.showResult(this, "エクスポートに失敗",
                     "書き出しに失敗しました。", String.valueOf(e));
+            return;
+        }
+        AdbManager mgr = AdbManager.get(this);
+        if (!mgr.isConnected()) {
+            UiKit.showResult(this, "エクスポートしました",
+                    "設定を書き出しました。\n保存先: " + f.getAbsolutePath()
+                            + "\n（ADB 接続中は Download フォルダにも"
+                            + "コピーします）",
+                    "");
+            return;
+        }
+        mgr.execMarkedAsync("cp " + f.getAbsolutePath() + " " + DOWNLOAD_PATH
+                + " && ls -l " + DOWNLOAD_PATH, r -> {
+            boolean ok = r != null && r.markerSeen && r.exitCode == 0;
+            UiKit.showResult(this, "エクスポートしました",
+                    ok
+                            ? "設定を書き出しました。\n保存先: " + DOWNLOAD_PATH
+                            : "設定をアプリ専用フォルダに書き出しました。\n"
+                                    + "保存先: " + f.getAbsolutePath()
+                                    + "\n（Download フォルダへのコピーは"
+                                    + "できませんでした）",
+                    "アプリ専用フォルダの控え: " + f.getAbsolutePath());
+        });
+    }
+
+    @Override
+    public void onImportRequested() {
+        AdbManager mgr = AdbManager.get(this);
+        if (mgr.isConnected()) {
+            // まず Download フォルダのファイルをシェル経由で読む
+            mgr.execMarkedAsync("cat " + DOWNLOAD_PATH, r -> {
+                if (r != null && r.markerSeen && r.exitCode == 0
+                        && !r.output.trim().isEmpty()) {
+                    confirmImport(r.output);
+                } else {
+                    importFromLocalFile();
+                }
+            });
+        } else {
+            importFromLocalFile();
         }
     }
 
-    /** SAF が使えない環境向け: アプリ専用フォルダのファイルを読む。 */
-    private void importFromFallbackFile() {
+    /** アプリ専用フォルダのファイルを読む（Download に無い場合）。 */
+    private void importFromLocalFile() {
         File dir = getExternalFilesDir(null);
         File f = dir == null ? null : new File(dir, EXPORT_FILE_NAME);
         if (f == null || !f.exists()) {
             UiKit.showResult(this, "インポートできません",
                     "インポートできるファイルが見つかりませんでした。\n"
-                            + (f == null ? "" : f.getAbsolutePath()
-                                    + " にファイルを置いてから、もう一度"
-                                    + "インポートしてください。"),
-                    "ファイル選択画面を使えるアプリが無いため、アプリ専用"
-                            + "フォルダのファイルを探しました。");
+                            + DOWNLOAD_PATH + "\nまたは\n"
+                            + (f == null ? "" : f.getAbsolutePath())
+                            + "\nにファイルを置いてから、もう一度"
+                            + "インポートしてください。",
+                    "");
             return;
         }
         try {
@@ -261,41 +261,6 @@ public class MainActivity extends Activity implements UiKit.MenuHost {
         } catch (Exception e) {
             UiKit.showResult(this, "インポートに失敗",
                     "ファイルの読み込みに失敗しました。", String.valueOf(e));
-        }
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-        if (requestCode == REQ_EXPORT) {
-            try {
-                OutputStream out = getContentResolver().openOutputStream(uri, "wt");
-                if (out == null) throw new Exception("出力先を開けませんでした");
-                out.write(MappingStore.toJson(MappingStore.load(this))
-                        .getBytes(StandardCharsets.UTF_8));
-                out.close();
-                UiKit.showResult(this, "エクスポートしました",
-                        "設定を書き出しました。", "保存先: " + uri);
-            } catch (Exception e) {
-                UiKit.showResult(this, "エクスポートに失敗",
-                        "書き出しに失敗しました。", String.valueOf(e));
-            }
-        } else if (requestCode == REQ_IMPORT) {
-            try {
-                InputStream in = getContentResolver().openInputStream(uri);
-                if (in == null) throw new Exception("ファイルを開けませんでした");
-                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-                in.close();
-                confirmImport(new String(bos.toByteArray(), StandardCharsets.UTF_8));
-            } catch (Exception e) {
-                UiKit.showResult(this, "インポートに失敗",
-                        "ファイルの読み込みに失敗しました。", String.valueOf(e));
-            }
         }
     }
 

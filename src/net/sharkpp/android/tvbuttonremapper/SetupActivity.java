@@ -132,7 +132,7 @@ public class SetupActivity extends Activity {
                 14, Color.LTGRAY));
         powerView = UiKit.text(this, "", 15, Color.LTGRAY);
         root.addView(powerView);
-        Button powerBtn = UiKit.button(this, "省電力の対象外にする（システム設定を開く）");
+        Button powerBtn = UiKit.button(this, "省電力の対象外にする");
         powerBtn.setOnClickListener(v -> openPowerSettings());
         root.addView(powerBtn);
         updatePowerView();
@@ -285,6 +285,8 @@ public class SetupActivity extends Activity {
                 return "無効（ユーザー無効化）";
             case HIDDEN:
                 return "無効（非表示）";
+            case NOT_INSTALLED_USER:
+                return "無効（ユーザーから削除）";
             case NOT_FOUND:
                 return "パッケージが見つかりません";
             default:
@@ -294,21 +296,56 @@ public class SetupActivity extends Activity {
 
     private TextView powerView;
 
+    private boolean isIgnoringBattery() {
+        android.os.PowerManager pm = (android.os.PowerManager)
+                getSystemService(POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
     /** 省電力の対象外かどうかを表示する。 */
     private void updatePowerView() {
         if (powerView == null) return;
-        android.os.PowerManager pm = (android.os.PowerManager)
-                getSystemService(POWER_SERVICE);
-        boolean ignoring = pm != null
-                && pm.isIgnoringBatteryOptimizations(getPackageName());
+        boolean ignoring = isIgnoringBattery();
         powerView.setText(ignoring
                 ? "現在の状態: 省電力の対象外です ✓"
                 : "現在の状態: 省電力の対象になっている可能性があります");
         powerView.setTextColor(ignoring ? UiKit.GREEN : UiKit.YELLOW);
     }
 
-    /** 省電力の対象外リクエスト画面を開く。開けなければアプリ情報画面へ。 */
+    /**
+     * 省電力の対象外にする。この TV では対象外リクエスト画面やアプリ情報
+     * 画面を開くインテントが効かない（設定画面が開かない）ため、ADB 接続中
+     * はシェルから deviceidle のホワイトリストへ直接登録する。
+     * 未接続時のみ従来の設定画面方式を試す。
+     */
     private void openPowerSettings() {
+        AdbManager mgr = AdbManager.get(this);
+        if (mgr.isConnected()) {
+            final String command =
+                    "dumpsys deviceidle whitelist +" + getPackageName();
+            mgr.execMarkedAsync(command, r -> {
+                updatePowerView();
+                boolean ok = isIgnoringBattery();
+                StringBuilder detail = new StringBuilder();
+                detail.append("実行コマンド:\n").append(command).append("\n\n");
+                if (r != null) {
+                    detail.append("終了コード: ")
+                            .append(r.markerSeen ? r.exitCode : "（未確認）")
+                            .append("\n出力: ")
+                            .append(r.output.trim().isEmpty()
+                                    ? "（なし）" : r.output.trim());
+                }
+                UiKit.showResult(this,
+                        ok ? "設定しました" : "実行しました",
+                        ok
+                                ? "省電力の対象外に設定しました。"
+                                : "コマンドを実行しました。反映に少し時間が"
+                                        + "かかることがあります。この画面に"
+                                        + "戻ったときに状態表示を確認してください。",
+                        detail.toString());
+            });
+            return;
+        }
         android.content.Intent req = new android.content.Intent(
                 android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
         req.setData(android.net.Uri.parse("package:" + getPackageName()));
@@ -316,17 +353,10 @@ public class SetupActivity extends Activity {
             startActivity(req);
             return;
         }
-        android.content.Intent details = new android.content.Intent(
-                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-        details.setData(android.net.Uri.parse("package:" + getPackageName()));
-        if (details.resolveActivity(getPackageManager()) != null) {
-            startActivity(details);
-            return;
-        }
         UiKit.showResult(this, "設定画面を開けませんでした",
-                "システム設定画面を開けませんでした。テレビの設定 → アプリ → "
-                        + "TV Button Remapper から、省電力（バッテリー）の制限を"
-                        + "外せるか確認してください。", "");
+                "ADB 未接続のため直接設定できず、システム設定画面も"
+                        + "開けませんでした。ADB 接続後に、もう一度この"
+                        + "ボタンを押してください。", "");
     }
 
     // ---------- ステップ表示と完了判定 ----------
@@ -528,14 +558,20 @@ public class SetupActivity extends Activity {
                 toggle.setOnClickListener(v -> runPackageToggle(pkg, false));
                 globalKeyContainer.addView(toggle);
                 // 旧方式（disable-user）で無効化されている場合は、トースト
-                // 対策の hide 方式へ切り替えるボタンを出す。
+                // 対策の「無い」状態にする方式へ切り替えるボタンを出す。
                 Button toHide = UiKit.button(this,
-                        "hide方式に切り替える（トースト対策）");
+                        "hide／削除方式に切り替える（トースト対策）");
                 toHide.setOnClickListener(v -> runPackageToggle(pkg, true));
                 globalKeyContainer.addView(toHide);
             } else if (st == GlobalKeys.PackageState.HIDDEN) {
                 globalKeyContainer.addView(UiKit.text(this,
                         "現在の状態: 無効（非表示）", 14, UiKit.RED));
+                Button toggle = UiKit.button(this, "このパッケージ全体を有効化する（戻す）");
+                toggle.setOnClickListener(v -> runPackageToggle(pkg, false));
+                globalKeyContainer.addView(toggle);
+            } else if (st == GlobalKeys.PackageState.NOT_INSTALLED_USER) {
+                globalKeyContainer.addView(UiKit.text(this,
+                        "現在の状態: 無効（ユーザーから削除）", 14, UiKit.RED));
                 Button toggle = UiKit.button(this, "このパッケージ全体を有効化する（戻す）");
                 toggle.setOnClickListener(v -> runPackageToggle(pkg, false));
                 globalKeyContainer.addView(toggle);
@@ -571,9 +607,10 @@ public class SetupActivity extends Activity {
                                 + "複数の行に出ている場合（例: com.sony.dtv.sonyvendorservice は "
                                 + "BUTTON_4/8/9 の3行）、どの行で操作しても対象は同一"
                                 + "パッケージで、状態表示も連動して更新されます。"
-                                + "無効化はトースト対策として pm hide 方式を先に試し、"
-                                + "状態が変わらなければ pm disable-user 方式に"
-                                + "フォールバックします。無効化すると、そのパッケージの"
+                                + "無効化はトースト対策として「無い」状態にする方式"
+                                + "（pm hide → pm uninstall --user 0）を順に試し、"
+                                + "どちらでも状態が変わらなければ pm disable-user "
+                                + "方式にフォールバックします。無効化すると、そのパッケージの"
                                 + "他機能も含めて全体が止まります（元のキー動作＝アプリ起動や "
                                 + "Play ストア表示も止まります）。「有効化する（戻す）」で"
                                 + "いつでも元に戻せます。切替直後に再起動すると設定の"
@@ -604,9 +641,14 @@ public class SetupActivity extends Activity {
         }
         if (!disable) {
             execAndVerify(pkg, GlobalKeys.enableCommand(pkg), label, "", "",
-                    refreshState);
+                    new StringBuilder(), refreshState);
             return;
         }
+        // 無効化は「無効」ではなく「無い」状態にできる方式から順に試す。
+        // 実機調査で、DISABLED_USER 状態のときにシステム（pkg=android）が
+        // 「アプリが無効に設定されているため、使用できません」トーストを
+        // 出していることが分かったため。hide → ユーザー削除 → 従来方式。
+        final StringBuilder log = new StringBuilder();
         mgr.execMarkedAsync(GlobalKeys.hideCommand(pkg), exec -> {
             if (exec == null) {
                 UiKit.showResult(this, label + "に失敗しました",
@@ -614,33 +656,76 @@ public class SetupActivity extends Activity {
                         "対象パッケージ:\n" + pkg, refreshState);
                 return;
             }
+            appendExecLog(log, "hide方式", GlobalKeys.hideCommand(pkg), exec);
             mgr.execMarkedAsync("dumpsys package " + pkg, dump -> {
-                GlobalKeys.PackageStateResult vr = dump == null
-                        ? new GlobalKeys.PackageStateResult(
-                                GlobalKeys.PackageState.UNKNOWN, -1, "")
-                        : GlobalKeys.verifyPackageState(dump.output);
-                if (GlobalKeys.isDisabledLike(vr.status)
+                GlobalKeys.PackageStateResult vr = verifyDump(dump);
+                if (vr.status == GlobalKeys.PackageState.HIDDEN
                         || vr.status == GlobalKeys.PackageState.NOT_FOUND) {
                     // NOT_FOUND は「hide されて dumpsys から見えなくなった」
                     // 場合を含むため、hide の成功として扱う（最終的な状態は
                     // ダイアログを閉じた後の再取得で pm list -u も使って判定する）
                     showToggleResult(pkg, label, GlobalKeys.hideCommand(pkg), exec, vr,
-                            "hide方式", "", refreshState);
+                            "hide方式", "", log.toString(), refreshState);
                 } else {
-                    // hide が効かなかったので従来方式にフォールバック
-                    execAndVerify(pkg, GlobalKeys.disableUserCommand(pkg), label,
-                            "disable-user方式（フォールバック）",
-                            "hide方式では状態が変わらなかったため、"
-                                    + "disable-user方式にフォールバックしました。",
-                            refreshState);
+                    tryUninstallUser(pkg, label, log, refreshState);
                 }
             });
         });
     }
 
+    /** 無効化チェーンの第2段: pm uninstall --user 0（ユーザー削除方式）。 */
+    private void tryUninstallUser(final String pkg, final String label,
+                                  final StringBuilder log, final Runnable refreshState) {
+        AdbManager mgr = AdbManager.get(this);
+        mgr.execMarkedAsync(GlobalKeys.uninstallUserCommand(pkg), exec -> {
+            if (exec == null) {
+                UiKit.showResult(this, label + "に失敗しました",
+                        "ADB 未接続のため実行できませんでした。",
+                        "対象パッケージ:\n" + pkg, refreshState);
+                return;
+            }
+            appendExecLog(log, "ユーザー削除方式",
+                    GlobalKeys.uninstallUserCommand(pkg), exec);
+            mgr.execMarkedAsync("dumpsys package " + pkg, dump -> {
+                GlobalKeys.PackageStateResult vr = verifyDump(dump);
+                if (vr.status == GlobalKeys.PackageState.NOT_INSTALLED_USER
+                        || vr.status == GlobalKeys.PackageState.NOT_FOUND) {
+                    showToggleResult(pkg, label, GlobalKeys.uninstallUserCommand(pkg),
+                            exec, vr, "ユーザー削除方式", "", log.toString(),
+                            refreshState);
+                } else {
+                    execAndVerify(pkg, GlobalKeys.disableUserCommand(pkg), label,
+                            "disable-user方式（フォールバック）",
+                            "hide方式・ユーザー削除方式では状態が変わらなかったため、"
+                                    + "disable-user方式にフォールバックしました。",
+                            log, refreshState);
+                }
+            });
+        });
+    }
+
+    private static GlobalKeys.PackageStateResult verifyDump(AdbConnection.ExecResult dump) {
+        return dump == null
+                ? new GlobalKeys.PackageStateResult(
+                        GlobalKeys.PackageState.UNKNOWN, -1, "")
+                : GlobalKeys.verifyPackageState(dump.output);
+    }
+
+    /** 試した方式の記録（コマンドと生の出力）を結果ダイアログ用に貯める。 */
+    private static void appendExecLog(StringBuilder log, String method, String command,
+                                      AdbConnection.ExecResult exec) {
+        log.append("■ ").append(method).append("\n");
+        log.append("コマンド: ").append(command).append("\n");
+        log.append("終了コード: ");
+        log.append(exec.markerSeen ? String.valueOf(exec.exitCode) : "（未確認）");
+        log.append("\n");
+        String out = exec.output == null ? "" : exec.output.trim();
+        log.append("出力: ").append(out.isEmpty() ? "（なし）" : out).append("\n\n");
+    }
+
     private void execAndVerify(final String pkg, final String command, final String label,
                                  final String methodLabel, final String detailNote,
-                                 final Runnable refreshState) {
+                                 final StringBuilder log, final Runnable refreshState) {
         AdbManager mgr = AdbManager.get(this);
         mgr.execMarkedAsync(command, exec -> {
             if (exec == null) {
@@ -650,13 +735,12 @@ public class SetupActivity extends Activity {
                         refreshState);
                 return;
             }
+            appendExecLog(log, methodLabel.isEmpty() ? "有効化" : methodLabel,
+                    command, exec);
             mgr.execMarkedAsync("dumpsys package " + pkg, dump -> {
-                GlobalKeys.PackageStateResult vr = dump == null
-                        ? new GlobalKeys.PackageStateResult(
-                                GlobalKeys.PackageState.UNKNOWN, -1, "")
-                        : GlobalKeys.verifyPackageState(dump.output);
+                GlobalKeys.PackageStateResult vr = verifyDump(dump);
                 showToggleResult(pkg, label, command, exec, vr, methodLabel, detailNote,
-                        refreshState);
+                        log.toString(), refreshState);
             });
         });
     }
@@ -665,6 +749,7 @@ public class SetupActivity extends Activity {
                                   AdbConnection.ExecResult exec,
                                   GlobalKeys.PackageStateResult vr,
                                   String methodLabel, String detailNote,
+                                  String execLog,
                                   Runnable refreshState) {
         boolean disable = "無効化".equals(label);
         boolean ok;
@@ -684,6 +769,13 @@ public class SetupActivity extends Activity {
                         ? "無効化できました（hide方式：パッケージを非表示にしました）"
                         : "まだ無効化されたままです。";
                 break;
+            case NOT_INSTALLED_USER:
+                ok = disable;
+                shortMsg = disable
+                        ? "無効化できました（ユーザー削除方式：ユーザーの"
+                                + "アプリ一覧から外しました）"
+                        : "まだ無効化されたままです。";
+                break;
             case ENABLED_OR_DEFAULT:
                 ok = !disable;
                 shortMsg = disable
@@ -691,10 +783,11 @@ public class SetupActivity extends Activity {
                         : "有効化できました。";
                 break;
             case NOT_FOUND:
-                // 無効化の直後に限っては「hide されて見えなくなった」成功扱い
+                // 無効化の直後に限っては「見えなくなった」成功扱い
                 ok = disable;
                 shortMsg = disable
-                        ? "無効化できました（hide方式：パッケージが非表示になりました）"
+                        ? "無効化できました（" + methodLabel
+                                + "：パッケージが見えなくなりました）"
                         : "パッケージが見つかりませんでした。";
                 break;
             default:
@@ -706,6 +799,9 @@ public class SetupActivity extends Activity {
         StringBuilder detail = new StringBuilder();
         if (detailNote != null && !detailNote.isEmpty()) {
             detail.append(detailNote).append("\n\n");
+        }
+        if (execLog != null && !execLog.isEmpty()) {
+            detail.append("試した方式の記録:\n").append(execLog);
         }
         detail.append("対象パッケージ:\n").append(pkg).append("\n\n");
         detail.append("実行コマンド:\n").append(command).append("\n\n");
