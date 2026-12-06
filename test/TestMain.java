@@ -124,14 +124,26 @@ public class TestMain {
         BigInteger rr = new BigInteger(1, rrBe);
         check(rr.equals(BigInteger.ONE.shiftLeft(4096).mod(n)), "rr property");
 
-        // 署名と検証
+        // 署名と検証（adbd と同じ方式: トークンを SHA-1 ダイジェスト
+        // そのものとして DigestInfo を組み立て NONEwithRSA で検証する。
+        // SHA1withRSA で検証できてしまうと adbd 互換にならない）
         byte[] token = new byte[20];
         new Random(42).nextBytes(token);
         byte[] sig = key.signToken(token);
-        Signature v = Signature.getInstance("SHA1withRSA");
+        Signature v = Signature.getInstance("NONEwithRSA");
         v.initVerify(key.publicKey);
-        v.update(token);
-        check(v.verify(sig), "token signature verifies");
+        v.update(AdbKey.digestInfo(token));
+        check(v.verify(sig), "token signature verifies (adbd style)");
+        Signature wrong = Signature.getInstance("SHA1withRSA");
+        wrong.initVerify(key.publicKey);
+        wrong.update(token);
+        boolean wrongOk;
+        try {
+            wrongOk = wrong.verify(sig);
+        } catch (Exception e) {
+            wrongOk = false;
+        }
+        check(!wrongOk, "token signature is NOT plain SHA1withRSA");
 
         // Base64 が java.util.Base64 でデコードでき、blob と一致する
         String pub = key.publicKeyString();
@@ -761,9 +773,10 @@ public class TestMain {
                 int exponent = AdbMessage.getIntLE(blob, 8 + 512);
                 RSAPublicKey pubKey = (RSAPublicKey) KeyFactory.getInstance("RSA")
                         .generatePublic(new RSAPublicKeySpec(modulus, BigInteger.valueOf(exponent)));
-                Signature v = Signature.getInstance("SHA1withRSA");
+                // adbd と同じ検証方式（DigestInfo + NONEwithRSA）
+                Signature v = Signature.getInstance("NONEwithRSA");
                 v.initVerify(pubKey);
-                v.update(token);
+                v.update(AdbKey.digestInfo(token));
                 if (!v.verify(sigMsg.data)) throw new AssertionError("signature verify failed");
 
                 new AdbMessage(AdbMessage.A_CNXN, AdbMessage.A_VERSION,

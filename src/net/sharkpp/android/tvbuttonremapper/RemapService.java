@@ -68,11 +68,29 @@ public class RemapService extends Service {
             if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
             PendingIntent pi = PendingIntent.getBroadcast(ctx, 0, it, flags);
             long at = android.os.SystemClock.elapsedRealtime() + delayMs;
-            if (Build.VERSION.SDK_INT >= 23) {
-                am.setAndAllowWhileIdle(
-                        android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
-            } else {
-                am.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
+            // 正確なアラーム（exact）で発火したレシーバーは、Android 12 の
+            // 「バックグラウンドからの FGS 起動制限」の例外になるため、
+            // 使える環境では exact を優先する（権限が無い場合は従来方式）。
+            boolean exactDone = false;
+            if (Build.VERSION.SDK_INT >= 31) {
+                try {
+                    if (am.canScheduleExactAlarms()) {
+                        am.setExactAndAllowWhileIdle(
+                                android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                                at, pi);
+                        exactDone = true;
+                    }
+                } catch (SecurityException se) {
+                    Log.w(TAG, "exact alarm not allowed, falling back", se);
+                }
+            }
+            if (!exactDone) {
+                if (Build.VERSION.SDK_INT >= 23) {
+                    am.setAndAllowWhileIdle(
+                            android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
+                } else {
+                    am.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
+                }
             }
         } catch (Exception e) {
             Log.w(TAG, "failed to schedule revive alarm", e);

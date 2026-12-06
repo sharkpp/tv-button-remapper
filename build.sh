@@ -22,10 +22,24 @@ echo "== aapt2 link =="
     --min-sdk-version 23 --target-sdk-version 31 \
     "$BUILD/compiled.zip"
 
+echo "== gen BuildInfo =="
+GEN_DIR="$BUILD/gen/net/sharkpp/android/tvbuttonremapper"
+mkdir -p "$GEN_DIR"
+BUILD_TIME="$(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M')"
+cat > "$GEN_DIR/BuildInfo.java" <<EOF
+package net.sharkpp.android.tvbuttonremapper;
+
+/** ビルド時に build.sh が生成する情報（バージョン情報画面で表示）。 */
+public final class BuildInfo {
+    public static final String BUILD_TIME = "$BUILD_TIME";
+    private BuildInfo() {}
+}
+EOF
+
 echo "== javac =="
 javac -source 8 -target 8 -encoding UTF-8 \
     -cp "$ANDROID_JAR" -d "$BUILD/classes" \
-    $(find "$PROJ/src" -name '*.java')
+    $(find "$PROJ/src" -name '*.java') "$GEN_DIR/BuildInfo.java"
 
 echo "== d8 =="
 "$BT/d8" --release --lib "$ANDROID_JAR" \

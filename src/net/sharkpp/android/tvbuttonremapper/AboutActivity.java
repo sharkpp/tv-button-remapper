@@ -46,6 +46,8 @@ public class AboutActivity extends Activity {
                 "バージョン " + versionName + "（ビルド " + versionCode + "）",
                 17, Color.LTGRAY));
         root.addView(UiKit.text(this,
+                "ビルド日時: " + BuildInfo.BUILD_TIME, 15, Color.LTGRAY));
+        root.addView(UiKit.text(this,
                 "アプリ ID: " + getPackageName(), 15, Color.LTGRAY));
         root.addView(UiKit.text(this,
                 "Copyright © 2026 sharkpp", 15, Color.LTGRAY));

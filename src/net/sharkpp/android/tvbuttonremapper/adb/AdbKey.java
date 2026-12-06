@@ -13,7 +13,13 @@ import java.security.spec.X509EncodedKeySpec;
 
 /**
  * ADB 認証用の RSA 2048 鍵。
- * - AUTH トークンへの署名は SHA1withRSA（adbd の RSA_verify(NID_sha1) と等価）。
+ * - AUTH トークンへの署名: adbd は RSA_verify(NID_sha1, token, 20, sig)
+ *   で検証する。つまりトークン（20バイト）自体を SHA-1 ダイジェスト
+ *   として扱い、署名は DigestInfo(SHA-1, token) に対する PKCS#1 v1.5
+ *   署名でなければならない。Java の "SHA1withRSA" は入力をさらに
+ *   SHA-1 でハッシュしてしまうため使えない（これが原因で実機 adbd の
+ *   署名検証が常に失敗し、接続のたびに許可ダイアログが出ていた）。
+ *   正しくは DigestInfo を自分で組み立て "NONEwithRSA" で署名する。
  * - 公開鍵は ADB 仕様の AndroidPubkey blob（524バイト）にして Base64 で送る。
  *   blob = uint32 modulus_size_words(64) | uint32 n0inv |
  *          modulus[256] (little-endian) | rr[256] (little-endian) | uint32 exponent
@@ -57,11 +63,31 @@ public final class AdbKey {
         return publicKey.getEncoded(); // X.509 SubjectPublicKeyInfo
     }
 
-    /** AUTH トークン（20バイト）に署名する。 */
+    /** SHA-1 の DigestInfo 接頭辞（ダイジェスト長 20 バイト用）。 */
+    private static final byte[] SHA1_DIGEST_INFO_PREFIX = {
+            0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02,
+            0x1a, 0x05, 0x00, 0x04, 0x14
+    };
+
+    /** adbd が期待する署名対象: DigestInfo(SHA-1) + トークン本体。 */
+    public static byte[] digestInfo(byte[] token) {
+        byte[] out = new byte[SHA1_DIGEST_INFO_PREFIX.length + token.length];
+        System.arraycopy(SHA1_DIGEST_INFO_PREFIX, 0, out, 0,
+                SHA1_DIGEST_INFO_PREFIX.length);
+        System.arraycopy(token, 0, out, SHA1_DIGEST_INFO_PREFIX.length,
+                token.length);
+        return out;
+    }
+
+    /**
+     * AUTH トークン（20バイト）に署名する。adbd はトークンを SHA-1
+     * ダイジェストそのものとして RSA_verify するため、DigestInfo を
+     * 組み立てて NONEwithRSA（PKCS#1 v1.5 パディングのみ）で署名する。
+     */
     public byte[] signToken(byte[] token) throws Exception {
-        Signature sig = Signature.getInstance("SHA1withRSA");
+        Signature sig = Signature.getInstance("NONEwithRSA");
         sig.initSign(privateKey);
-        sig.update(token);
+        sig.update(digestInfo(token));
         return sig.sign();
     }
 

@@ -22,6 +22,9 @@ public class BootReceiver extends BroadcastReceiver {
                 // 失敗する場合は、次回アプリを開いたときに開始される。
                 Log.w("ButtonRemap/Boot", "failed to start service on boot", e);
             }
+            // 直接開始が制限で失敗しても、正確なアラーム経由なら
+            // 起動できる場合があるため、少し後の復活アラームも予約する。
+            RemapService.scheduleRevive(context, 15_000);
         }
     }
 }

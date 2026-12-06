@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="net.sharkpp.android.tvbuttonremapper"
-    android:versionCode="14"
-    android:versionName="3.6">
+    android:versionCode="15"
+    android:versionName="3.7">
 
     <uses-sdk
         android:minSdkVersion="23"
@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- 省電力の対象外リクエスト（セットアップ画面の推奨設定用） -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 復活アラームを正確なアラームにするため（Android 12 の FGS 起動制限の例外経路） -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <uses-feature
         android:name="android.software.leanback"
