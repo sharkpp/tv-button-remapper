@@ -54,8 +54,17 @@ public class RemapService extends Service {
         lastScanAt = now;
         String pkg = MappingStore.lookupPackage(this, scan);
         if (pkg != null && !pkg.isEmpty()) {
-            Log.i(TAG, "scan " + scan + " -> launch " + pkg);
-            AdbManager.get(this).launchApp(pkg);
+            int delayMs = Settings.launchDelayMs(this);
+            Log.i(TAG, "scan " + scan + " -> launch " + pkg
+                    + " (delay " + delayMs + "ms)");
+            if (delayMs > 0) {
+                // 上書きモード: 元のアプリの起動が先に処理されるよう
+                // 少し待ってから割り当てアプリを前面に出す
+                mainHandler.postDelayed(
+                        () -> AdbManager.get(this).launchApp(pkg), delayMs);
+            } else {
+                AdbManager.get(this).launchApp(pkg);
+            }
         }
     };
 

@@ -159,6 +159,26 @@ public class SetupActivity extends Activity {
         root.addView(toastPressBtn);
         updateToastModeView();
 
+        // ---- 割り当てアプリの起動タイミング ----
+        root.addView(UiKit.text(this, "割り当てアプリの起動タイミング", 18, Color.WHITE));
+        root.addView(UiKit.text(this,
+                "sonyvendorservice を有効のまま使う「上書きモード」では、"
+                        + "ボタンを押すと元のアプリが先に起動します。起動を"
+                        + "少し遅らせると、割り当てたアプリが後から前面に"
+                        + "出て上書きできます（元のアプリが一瞬見えることが"
+                        + "あります）。sonyvendorservice を無効化して使う"
+                        + "場合は「すぐに起動」で問題ありません。",
+                14, Color.LTGRAY));
+        launchDelayView = UiKit.text(this, "", 15, Color.LTGRAY);
+        root.addView(launchDelayView);
+        Button delay0Btn = UiKit.button(this, "すぐに起動（0ms）");
+        delay0Btn.setOnClickListener(v -> setLaunchDelay(0));
+        root.addView(delay0Btn);
+        Button delay900Btn = UiKit.button(this, "900ms 遅らせて起動（上書きモード用）");
+        delay900Btn.setOnClickListener(v -> setLaunchDelay(900));
+        root.addView(delay900Btn);
+        updateLaunchDelayView();
+
         // ---- デバッグ: トーストの発生元調査 ----
         if (Settings.debugMode(this)) {
             Button huntBtn = UiKit.button(this,
@@ -173,6 +193,25 @@ public class SetupActivity extends Activity {
 
         updateStep1(AdbManager.get(this).state());
         updateStep2View();
+    }
+
+    /** 起動タイミングの表示を更新する。 */
+    private void updateLaunchDelayView() {
+        if (launchDelayView == null) return;
+        launchDelayView.setText("現在の設定: 起動ディレイ "
+                + Settings.launchDelayMs(this) + "ms");
+    }
+
+    /** 起動ディレイを変更する。 */
+    private void setLaunchDelay(int ms) {
+        Settings.setLaunchDelayMs(this, ms);
+        updateLaunchDelayView();
+        UiKit.showResult(this, "設定しました",
+                ms > 0
+                        ? "割り当てアプリを " + ms + "ms 遅らせて起動します。"
+                                + "sonyvendorservice が有効な「上書きモード」"
+                                + "向けの設定です。"
+                        : "割り当てアプリをすぐに起動します。", "");
     }
 
     /** トースト抑制モードの表示を更新する。 */
@@ -365,6 +404,7 @@ public class SetupActivity extends Activity {
 
     private TextView powerView;
     private TextView toastModeView;
+    private TextView launchDelayView;
 
     private boolean isIgnoringBattery() {
         android.os.PowerManager pm = (android.os.PowerManager)
@@ -687,8 +727,19 @@ public class SetupActivity extends Activity {
                                 + "いつでも元に戻せます。切替直後に再起動すると設定の"
                                 + "保存が間に合わず元に戻ることがあるため、すぐの再起動は"
                                 + "避けてください。"
+                                + "\n【推奨】sonyvendorservice はリモコンや"
+                                + "チューナーなど TV の基本機能の一部も担って"
+                                + "います。無効化すると、リモコンが効かなく"
+                                + "なったりテレビ画面が真っ黒になることが"
+                                + "実機で確認されました。基本的には有効のまま、"
+                                + "「割り当てアプリの起動タイミング」を遅らせる"
+                                + "上書きモードでの利用を推奨します。"
                         : "※ 切替はパッケージ全体に対して行います。無効化すると元の"
-                                + "キー動作も止まります。「有効化する（戻す）」で元に戻せます。",
+                                + "キー動作も止まります。「有効化する（戻す）」で元に戻せます。"
+                                + "\n【推奨】sonyvendorservice はリモコンや"
+                                + "チューナーなど TV の基本機能の一部も担って"
+                                + "います。無効化すると不具合が出ることがある"
+                                + "ため、有効のまま使う上書きモードを推奨します。",
                 12, Color.GRAY));
     }
 

@@ -16,6 +16,7 @@ public final class Settings {
     private static final String KEY_DEBUG = "debug_mode";
     private static final String KEY_SETUP_DONE = "setup_completed";
     private static final String KEY_TOAST_MODE = "toast_suppress_mode";
+    private static final String KEY_LAUNCH_DELAY = "launch_delay_ms";
 
     /** トースト抑制: しない（トーストは表示される）。 */
     public static final int TOAST_MODE_OFF = 0;
@@ -33,6 +34,20 @@ public final class Settings {
 
     public static void setDebugMode(Context ctx, boolean value) {
         prefs(ctx).edit().putBoolean(KEY_DEBUG, value).apply();
+    }
+
+    /**
+     * 割り当てアプリの起動ディレイ（ms）。
+     * sonyvendorservice を有効のまま使う「上書きモード」では、元の
+     * アプリが先に起動するため、少し遅らせて割り当て側を後に前面へ
+     * 出す。無効化して使う場合は 0（即時）でよい。
+     */
+    public static int launchDelayMs(Context ctx) {
+        return prefs(ctx).getInt(KEY_LAUNCH_DELAY, 0);
+    }
+
+    public static void setLaunchDelayMs(Context ctx, int ms) {
+        prefs(ctx).edit().putInt(KEY_LAUNCH_DELAY, ms).apply();
     }
 
     public static int toastSuppressMode(Context ctx) {

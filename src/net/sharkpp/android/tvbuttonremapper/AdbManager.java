@@ -223,7 +223,9 @@ public final class AdbManager {
                 Thread.currentThread().interrupt();
                 return;
             }
-            backoffMs = Math.min(backoffMs * 2, 30000);
+            // 上限は短めにする: 入力デバイス（リモコン）がスリープから
+            // 戻った直後の再接続が遅れると、その間のキー押下を取りこぼす
+            backoffMs = Math.min(backoffMs * 2, 5000);
         }
         setState(State.DISCONNECTED, "停止中");
     }
