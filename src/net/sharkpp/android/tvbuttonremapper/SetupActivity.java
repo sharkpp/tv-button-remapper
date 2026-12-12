@@ -211,6 +211,27 @@ public class SetupActivity extends Activity {
         root.addView(delay900Btn);
         updateLaunchDelayView();
 
+        // ---- 起床時の推測上書き ----
+        root.addView(UiKit.text(this, "起床時の推測上書き", 18, Color.WHITE));
+        root.addView(UiKit.text(this,
+                "電源オフ中にサービスキーを押してテレビを起こした場合、"
+                        + "その押下は検知できないため、元のアプリだけが"
+                        + "起動してしまいます。これを ON にすると、起床直後に"
+                        + "元のサービスアプリが前面に来ていた場合に、"
+                        + "割り当てたアプリを起動して上書きします。"
+                        + "寝る前に開いていた元のアプリが前面に残っていた"
+                        + "場合などに誤って発火することがあります。",
+                14, Color.LTGRAY));
+        wakeOverrideView = UiKit.text(this, "", 15, Color.LTGRAY);
+        root.addView(wakeOverrideView);
+        Button wakeOnBtn = UiKit.button(this, "推測上書きを ON にする");
+        wakeOnBtn.setOnClickListener(v -> setWakeOverride(true));
+        root.addView(wakeOnBtn);
+        Button wakeOffBtn = UiKit.button(this, "推測上書きを OFF にする");
+        wakeOffBtn.setOnClickListener(v -> setWakeOverride(false));
+        root.addView(wakeOffBtn);
+        updateWakeOverrideView();
+
         // ---- デバッグ: トーストの発生元調査 ----
         if (Settings.debugMode(this)) {
             Button huntBtn = UiKit.button(this,
@@ -294,6 +315,26 @@ public class SetupActivity extends Activity {
                                 + "sonyvendorservice が有効な「上書きモード」"
                                 + "向けの設定です。"
                         : "割り当てアプリをすぐに起動します。", "");
+    }
+
+    /** 起床時の推測上書きの表示を更新する。 */
+    private void updateWakeOverrideView() {
+        if (wakeOverrideView == null) return;
+        wakeOverrideView.setText("現在の設定: "
+                + (Settings.wakeOverrideEnabled(this) ? "ON" : "OFF"));
+    }
+
+    /** 起床時の推測上書きを変更する。 */
+    private void setWakeOverride(boolean enabled) {
+        Settings.setWakeOverrideEnabled(this, enabled);
+        updateWakeOverrideView();
+        UiKit.showResult(this, "設定しました",
+                enabled
+                        ? "起床時の推測上書きを ON にしました。電源オフ中に"
+                                + "サービスキーを押して起こした場合も、割り当てた"
+                                + "アプリが後から起動します。"
+                        : "起床時の推測上書きを OFF にしました。",
+                "");
     }
 
     /** トースト抑制モードの表示を更新する。 */
@@ -487,6 +528,7 @@ public class SetupActivity extends Activity {
     private TextView powerView;
     private TextView toastModeView;
     private TextView launchDelayView;
+    private TextView wakeOverrideView;
 
     private boolean isIgnoringBattery() {
         android.os.PowerManager pm = (android.os.PowerManager)

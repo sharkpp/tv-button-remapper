@@ -9,17 +9,25 @@ import net.sharkpp.android.tvbuttonremapper.adb.AdbConnection;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbKey;
 import net.sharkpp.android.tvbuttonremapper.adb.InputEventParser;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 自己 ADB 接続（127.0.0.1:5555）の管理シングルトン。
  * - 接続ループ（失敗時は指数バックオフで再接続）
- * - 接続中は `cat /dev/input/event4` のバイナリストリームを常時開き、
- *   input_event レコードをパースしてスキャンコードイベントを配信する。
- *   ストリームが終了したら接続ごと閉じ、再接続フローで張り直す
+ * - 接続中は入力デバイスのバイナリストリーム（`cat /dev/input/eventN`）を
+ *   常時開き、input_event レコードをパースしてスキャンコードイベントを
+ *   配信する。監視対象は /proc/bus/input/devices から動的に探した
+ *   候補ノードすべて（長時間待機後の起床で固定ノード event4 が消えたり
+ *   番号が変わったりしてキーを見失う問題への対策）。全ストリームが
+ *   終了したら接続ごと閉じ、再接続フローで張り直す
  * - シェルコマンドの非同期実行（execAsync）
  * コールバックは原則メインスレッドで呼ぶ（ScanListener は配信スレッドから
  * 直接呼ぶ場合があるので、UI 側は Handler で受けること）。
@@ -29,7 +37,20 @@ public final class AdbManager {
     private static final String TAG = "ButtonRemap/ADB";
     public static final String HOST = "127.0.0.1";
     public static final int PORT = 5555;
+    /** 従来の固定ノード。候補が取れない場合のフォールバック。 */
     public static final String INPUT_DEVICE = "/dev/input/event4";
+    /** 同時に監視する入力ノード数の上限。 */
+    private static final int MAX_INPUT_NODES = 8;
+    /** 死んだ入力ストリームを開き直すまでの待ち。 */
+    private static final long INPUT_REOPEN_DELAY_MS = 15_000;
+    /** 候補ノードを再探索する間隔（後から現れたノードを拾うため）。 */
+    private static final long INPUT_RESOLVE_INTERVAL_MS = 60_000;
+    /** イベント履歴へ CONNECTED / DISCONNECTED を書く最小間隔（洪水対策）。 */
+    private static final long CONN_LOG_INTERVAL_MS = 60_000;
+    /** STREAM_DIED を同じノードについて書く最小間隔。 */
+    private static final long STREAM_DIED_LOG_INTERVAL_MS = 5 * 60_000;
+    /** これより短命なストリーム終了を「即死」として記録する。 */
+    private static final long STREAM_INSTANT_DEATH_MS = 5_000;
 
     public enum State { DISCONNECTED, CONNECTING, CONNECTED }
 
@@ -71,16 +92,25 @@ public final class AdbManager {
     private Thread loopThread;
 
     // ---- 入力ストリームの診断情報（実機切り分け用に UI から参照する） ----
-    /** "未開始" / "稼働中" / "終了: ..." / "開始失敗" など。 */
+    /** 現在開いている入力ノード（/dev/input/eventN）。 */
+    private final Set<String> openNodes = ConcurrentHashMap.newKeySet();
+    /** "未開始" / "稼働中" / "全ストリーム終了" など。 */
     private volatile String inputStatus = "未開始";
-    /** 現在の入力ストリームで受信したバイト数（ストリームを開くたびに 0 から）。 */
-    private volatile long inputBytes = 0;
+    /** 現在の接続で受信した入力バイト数の合計（接続のたびに 0 から）。 */
+    private final AtomicLong inputBytes = new AtomicLong();
     /** パースできたキー押下イベントの累計（接続をまたいで累計）。 */
-    private volatile long inputEventCount = 0;
+    private final AtomicLong inputEventCount = new AtomicLong();
     /** 最後に受信したスキャンコード（無ければ null）。 */
     private volatile String lastScanCode = null;
-    /** 現在の入力ストリームのパーサ（レコード長・先頭バイトの診断用）。 */
-    private volatile InputEventParser inputParser;
+    /** 最後にデータを受けたストリームのパーサ（レコード長・先頭バイトの診断用）。 */
+    private volatile InputEventParser lastParser;
+    /** 最後に記録した候補ノード要約（変化したときだけ履歴に書く）。 */
+    private volatile String lastNodeSummary = null;
+    /** イベント履歴への接続記録の間引き用。 */
+    private volatile long lastConnectedLogAt = 0;
+    private volatile long lastDisconnectedLogAt = 0;
+    /** ノードごとの STREAM_DIED 記録の間引き用。 */
+    private final Map<String, Long> lastStreamDiedLogAt = new ConcurrentHashMap<>();
 
     private AdbManager(Context ctx) {
         this.appCtx = ctx;
@@ -160,7 +190,9 @@ public final class AdbManager {
                 recordConnected();
                 setState(State.CONNECTED, "接続済み: " + conn.deviceBanner());
                 Log.i(TAG, "connected: " + conn.deviceBanner());
-                openInputStream(conn);
+                inputBytes.set(0);
+                openInputStreams(conn);
+                scheduleInputResolve(conn);
                 conn.awaitDisconnected();
                 recordDisconnected();
                 Log.i(TAG, "disconnected");
@@ -210,6 +242,7 @@ public final class AdbManager {
                             + "（adb tcpip 5555 と鍵許可を確認してください）");
                 }
             } finally {
+                openNodes.clear();
                 if (conn != null) conn.close();
                 if (connection == conn) connection = null;
             }
@@ -252,7 +285,14 @@ public final class AdbManager {
         p.edit().putLong("connects", p.getLong("connects", 0) + 1)
                 .putLong("last_connected_at", System.currentTimeMillis())
                 .apply();
-        EventLog.record(appCtx, "CONNECTED");
+        // フラッピング時に履歴が CONNECTED/DISCONNECTED で埋まって
+        // 肝心の記録が流れないよう、履歴への記録だけ間引く
+        // （統計カウンタは毎回数える）。
+        long now = System.currentTimeMillis();
+        if (now - lastConnectedLogAt >= CONN_LOG_INTERVAL_MS) {
+            lastConnectedLogAt = now;
+            EventLog.record(appCtx, "CONNECTED");
+        }
     }
 
     private void recordDisconnected() {
@@ -260,7 +300,11 @@ public final class AdbManager {
         p.edit().putLong("disconnects", p.getLong("disconnects", 0) + 1)
                 .putLong("last_disconnected_at", System.currentTimeMillis())
                 .apply();
-        EventLog.record(appCtx, "DISCONNECTED");
+        long now = System.currentTimeMillis();
+        if (now - lastDisconnectedLogAt >= CONN_LOG_INTERVAL_MS) {
+            lastDisconnectedLogAt = now;
+            EventLog.record(appCtx, "DISCONNECTED");
+        }
     }
 
     private void recordAuthRequired() {
@@ -290,29 +334,92 @@ public final class AdbManager {
                 .format(new java.util.Date(epochMs));
     }
 
+    // ---- 入力ストリーム ----
+
     /**
-     * 入力デバイスのバイナリストリームを開く。
+     * 候補ノードを探索して入力ストリームを開く（接続直後と定期再探索で使う）。
+     * 既に開いているノードはそのままにし、新しく見つかった候補だけ追加で開く。
+     */
+    private void openInputStreams(final AdbConnection conn) {
+        List<InputDevices.Candidate> candidates = resolveCandidates(conn);
+        for (InputDevices.Candidate c : candidates) {
+            if (openNodes.size() >= MAX_INPUT_NODES) break;
+            if (openNodes.contains(c.node)) continue;
+            openInputStream(conn, c.node);
+        }
+        updateInputStatus();
+        if (openNodes.isEmpty()) {
+            // 候補が1つも開けない場合は接続ごと閉じて再接続フローに乗せる
+            // （候補の再探索からやり直す）。
+            inputStatus = "開始失敗（入力ストリームを開けませんでした）→ 再接続します";
+            Log.w(TAG, "no input stream could be opened; closing connection to retry");
+            if (connection == conn) conn.close();
+        }
+    }
+
+    /** /proc/bus/input/devices から候補ノードを探す。取れなければ固定ノードのみ。 */
+    private List<InputDevices.Candidate> resolveCandidates(AdbConnection conn) {
+        String out = conn.execAndWait("cat /proc/bus/input/devices", 10000);
+        List<InputDevices.Candidate> candidates = InputDevices.parseCandidates(out);
+        if (candidates.isEmpty()) {
+            candidates = new ArrayList<>();
+            candidates.add(new InputDevices.Candidate(INPUT_DEVICE, ""));
+        }
+        String summary = InputDevices.summarize(candidates);
+        if (!summary.equals(lastNodeSummary)) {
+            lastNodeSummary = summary;
+            EventLog.record(appCtx, "INPUT_NODES " + summary);
+            Log.i(TAG, "input candidates: " + summary);
+        }
+        return candidates;
+    }
+
+    /** 接続が続く間、候補ノードの再探索を繰り返す（後から現れたノードを拾う）。 */
+    private void scheduleInputResolve(final AdbConnection conn) {
+        mainHandler.postDelayed(() -> {
+            if (connection != conn || !conn.isConnected()) return;
+            execPool.execute(() -> {
+                if (connection == conn && conn.isConnected()) {
+                    openInputStreams(conn);
+                }
+            });
+            scheduleInputResolve(conn);
+        }, INPUT_RESOLVE_INTERVAL_MS);
+    }
+
+    /**
+     * 入力デバイスのバイナリストリームを1本開く。
      * v2.3 までは `getevent -l` のテキスト出力を使っていたが、PTY のない
      * shell: ストリームでは getevent の標準出力がブロックバッファリング
      * され実機でイベントが届かなかったため、`cat` で生レコードを読む方式に
      * 変更した（詳細は InputEventParser のコメント参照）。
-     * ストリームが終了したら、接続ごと閉じて再接続フローに乗せ、
-     * 再接続時にストリームも張り直す。
+     * ストリームが終了したら、他のストリームが残っていれば少し待って
+     * 開き直し、全滅したら接続ごと閉じて再接続フローに乗せる。
      */
-    private void openInputStream(final AdbConnection conn) {
+    private boolean openInputStream(final AdbConnection conn, final String node) {
         final InputEventParser parser = new InputEventParser();
-        inputParser = parser;
-        inputBytes = 0;
-        inputStatus = "開始中";
+        final long openedAt = System.currentTimeMillis();
+        final AtomicLong streamBytes = new AtomicLong();
+        final byte[] head = new byte[160];
+        final int[] headLen = {0};
         AdbConnection.Stream st = conn.openStream(
-                "shell:cat " + INPUT_DEVICE,
+                "shell:cat " + node,
                 new AdbConnection.StreamListener() {
                     @Override
                     public void onData(byte[] data, int off, int len) {
-                        inputBytes += len;
+                        streamBytes.addAndGet(len);
+                        inputBytes.addAndGet(len);
+                        synchronized (head) {
+                            int copy = Math.min(len, head.length - headLen[0]);
+                            if (copy > 0) {
+                                System.arraycopy(data, off, head, headLen[0], copy);
+                                headLen[0] += copy;
+                            }
+                        }
+                        lastParser = parser;
                         parser.feed(data, off, len, (scan, keyCode) -> {
                             lastScanCode = scan;
-                            inputEventCount++;
+                            inputEventCount.incrementAndGet();
                             for (ScanListener l : scanListeners) {
                                 try {
                                     l.onScan(scan, keyCode);
@@ -325,25 +432,90 @@ public final class AdbManager {
 
                     @Override
                     public void onClose() {
-                        inputStatus = "終了（受信 " + inputBytes + " バイト）→ 再接続します";
-                        Log.i(TAG, "input stream closed after " + inputBytes
-                                + " bytes; closing connection to reopen via reconnect loop");
-                        // 再接続フローに乗せてストリームを張り直す。
-                        // 接続自体が切断処理中の場合は close() は冪等で無害。
-                        if (connection == conn) {
+                        openNodes.remove(node);
+                        long lifeMs = System.currentTimeMillis() - openedAt;
+                        Log.i(TAG, "input stream closed: " + node
+                                + " life=" + lifeMs + "ms bytes=" + streamBytes.get());
+                        if (lifeMs < STREAM_INSTANT_DEATH_MS) {
+                            recordStreamDied(node, lifeMs, streamBytes.get(),
+                                    head, headLen[0]);
+                        }
+                        updateInputStatus();
+                        if (connection != conn) return;
+                        if (openNodes.isEmpty()) {
+                            // 全滅: 接続ごと閉じて再接続＋候補再探索に乗せる
+                            inputStatus = "全ストリーム終了 → 再接続します";
                             conn.close();
+                        } else {
+                            // ノードが戻ってくるかもしれないので少し待って開き直す
+                            mainHandler.postDelayed(() -> {
+                                if (connection == conn && conn.isConnected()
+                                        && !openNodes.contains(node)) {
+                                    execPool.execute(() -> {
+                                        if (connection == conn && conn.isConnected()) {
+                                            openInputStream(conn, node);
+                                            updateInputStatus();
+                                        }
+                                    });
+                                }
+                            }, INPUT_REOPEN_DELAY_MS);
                         }
                     }
                 }, 10000);
         if (st == null) {
-            inputStatus = "開始失敗（ストリームを開けませんでした）→ 再接続します";
-            Log.w(TAG, "failed to open input stream; closing connection to retry");
-            if (connection == conn) {
-                conn.close();
-            }
-        } else {
-            inputStatus = "稼働中";
+            Log.w(TAG, "failed to open input stream: " + node);
+            recordStreamDied(node, 0, 0, head, 0);
+            return false;
         }
+        openNodes.add(node);
+        updateInputStatus();
+        return true;
+    }
+
+    /** 即死したストリームの記録（cat のエラーメッセージが取れれば添える）。 */
+    private void recordStreamDied(String node, long lifeMs, long bytes,
+                                  byte[] head, int headLen) {
+        long now = System.currentTimeMillis();
+        Long last = lastStreamDiedLogAt.get(node);
+        if (last != null && now - last < STREAM_DIED_LOG_INTERVAL_MS) return;
+        lastStreamDiedLogAt.put(node, now);
+        StringBuilder sb = new StringBuilder();
+        sb.append("STREAM_DIED ").append(node.substring("/dev/input/".length()));
+        sb.append(" life=").append(lifeMs).append("ms bytes=").append(bytes);
+        if (headLen > 0) {
+            // cat のエラー（"No such file or directory" 等）はテキストで
+            // 流れてくる。読める文字だけ拾って添える。
+            StringBuilder text = new StringBuilder();
+            synchronized (head) {
+                for (int i = 0; i < headLen; i++) {
+                    int b = head[i] & 0xff;
+                    text.append(b >= 0x20 && b < 0x7f ? (char) b : '.');
+                }
+            }
+            String snippet = text.toString().trim();
+            if (!snippet.isEmpty()) sb.append(" head=").append(snippet);
+        }
+        EventLog.record(appCtx, sb.toString());
+    }
+
+    private void updateInputStatus() {
+        if (openNodes.isEmpty()) {
+            if (!"未開始".equals(inputStatus)) {
+                inputStatus = "停止中（開いている入力ストリームなし）";
+            }
+            return;
+        }
+        List<String> names = new ArrayList<>();
+        for (String node : openNodes) {
+            names.add(node.substring("/dev/input/".length()));
+        }
+        java.util.Collections.sort(names);
+        StringBuilder sb = new StringBuilder("稼働中 (");
+        for (int i = 0; i < names.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(names.get(i));
+        }
+        inputStatus = sb.append(')').toString();
     }
 
     // ---- 診断情報（UI 表示用） ----
@@ -353,11 +525,11 @@ public final class AdbManager {
     }
 
     public long inputBytes() {
-        return inputBytes;
+        return inputBytes.get();
     }
 
     public long inputEventCount() {
-        return inputEventCount;
+        return inputEventCount.get();
     }
 
     public String lastScanCode() {
@@ -368,11 +540,11 @@ public final class AdbManager {
     public String inputDiagnosticsText() {
         StringBuilder sb = new StringBuilder();
         sb.append("入力ストリーム: ").append(inputStatus);
-        sb.append(" / 受信 ").append(inputBytes).append(" バイト");
-        sb.append(" / 検出 ").append(inputEventCount).append(" 件");
+        sb.append(" / 受信 ").append(inputBytes.get()).append(" バイト");
+        sb.append(" / 検出 ").append(inputEventCount.get()).append(" 件");
         sb.append("\n最終スキャン: ")
                 .append(lastScanCode == null ? "（まだ無し）" : lastScanCode);
-        InputEventParser p = inputParser;
+        InputEventParser p = lastParser;
         int stride = p == null ? 0 : p.detectedStride();
         sb.append("\nレコード長: ")
                 .append(stride == 0 ? "未確定" : stride + " バイト");

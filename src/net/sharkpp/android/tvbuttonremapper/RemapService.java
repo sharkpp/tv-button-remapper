@@ -146,6 +146,7 @@ public class RemapService extends Service {
      * プロセス自体が終了させられている場合は登録自体が無いため、
      * イベント履歴に SCREEN_ON が残っているかどうかで
      * 「プロセスは生きていたか」を切り分けられる。
+     * あわせて起床時の推測上書き（下記）を仕掛ける。
      */
     private final android.content.BroadcastReceiver screenOnReceiver =
             new android.content.BroadcastReceiver() {
@@ -153,8 +154,88 @@ public class RemapService extends Service {
                 public void onReceive(Context context, Intent intent) {
                     EventLog.record(RemapService.this, "SCREEN_ON");
                     AdbManager.get(RemapService.this).start();
+                    armWakeOverride();
                 }
             };
+
+    // ---- 起床時の推測上書き ----
+    // 電源オフ中にサービスキーを押して起床した場合、その押下は入力
+    // ストリームが開く前に起きるため検知できない。そこで SCREEN_ON の
+    // 直後しばらくの間、前面アプリを定期的に確認し、元のサービスアプリが
+    // 前面に来ていたら「そのボタンで起床した」と推測して割り当て先を
+    // 起動する。寝る前に開いていた元のアプリが前面に残っていた場合など
+    // 誤爆の可能性があるため、設定で OFF にできる。
+
+    /** SCREEN_ON から前面確認を行うタイミング（ms）。 */
+    private static final long[] WAKE_CHECK_DELAYS_MS =
+            {4_000, 8_000, 13_000, 20_000, 30_000};
+    /** 推測上書きを連続で発火させないための間隔。 */
+    private static final long WAKE_OVERRIDE_COOLDOWN_MS = 60_000;
+
+    private int wakeCheckIndex = 0;
+    private long lastWakeOverrideAt = 0;
+    private String lastWakeOverridePkg = null;
+
+    private final Runnable wakeCheckRunnable = this::runWakeCheck;
+
+    private void armWakeOverride() {
+        if (!Settings.wakeOverrideEnabled(this)) return;
+        mainHandler.removeCallbacks(wakeCheckRunnable);
+        wakeCheckIndex = 0;
+        mainHandler.postDelayed(wakeCheckRunnable, WAKE_CHECK_DELAYS_MS[0]);
+    }
+
+    private void runWakeCheck() {
+        if (!Settings.wakeOverrideEnabled(this)) return;
+        AdbManager mgr = AdbManager.get(this);
+        if (mgr.isConnected()) {
+            mgr.execMarkedAsync(
+                    "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'",
+                    result -> {
+                        if (result != null && tryWakeOverride(result.output)) {
+                            return; // 発火したら以降の確認はしない
+                        }
+                        scheduleNextWakeCheck();
+                    });
+        } else {
+            // 起床直後は接続が張れていないことがある。次の確認で再試行する。
+            scheduleNextWakeCheck();
+        }
+    }
+
+    private void scheduleNextWakeCheck() {
+        wakeCheckIndex++;
+        if (wakeCheckIndex >= WAKE_CHECK_DELAYS_MS.length) return;
+        long delay = WAKE_CHECK_DELAYS_MS[wakeCheckIndex]
+                - WAKE_CHECK_DELAYS_MS[wakeCheckIndex - 1];
+        mainHandler.postDelayed(wakeCheckRunnable, delay);
+    }
+
+    /**
+     * 前面アプリが元のサービスアプリで、そのボタンに割当があれば
+     * 割り当て先を起動する。発火したら true。
+     */
+    private boolean tryWakeOverride(String dumpsysOutput) {
+        String foreground = ForegroundApp.parse(dumpsysOutput);
+        if (foreground == null) return false;
+        String scan = ServiceButtons.scanForStockPackage(foreground);
+        if (scan == null) return false;
+        String assigned = MappingStore.lookupPackage(this, scan);
+        if (assigned == null || assigned.isEmpty() || assigned.equals(foreground)) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        if (foreground.equals(lastWakeOverridePkg)
+                && now - lastWakeOverrideAt < WAKE_OVERRIDE_COOLDOWN_MS) {
+            return true; // 直前に同じ推測で発火済み。二重起動しない
+        }
+        lastWakeOverrideAt = now;
+        lastWakeOverridePkg = foreground;
+        EventLog.record(this, "WAKE_OVERRIDE " + foreground + " -> " + assigned);
+        Log.i(TAG, "wake override: " + foreground + " -> " + assigned);
+        AdbManager.get(this).launchApp(assigned);
+        return true;
+    }
 
     @Override
     public void onCreate() {
@@ -187,6 +268,8 @@ public class RemapService extends Service {
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacks(wakeCheckRunnable);
+        mainHandler.removeCallbacks(toastRestoreRunnable);
         try {
             unregisterReceiver(screenOnReceiver);
         } catch (Exception ignored) {

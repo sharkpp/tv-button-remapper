@@ -1,11 +1,12 @@
 package net.sharkpp.android.tvbuttonremapper;
 
 /**
- * XRJ-55X90J のリモコンのサービスボタン 8 個の MSC_SCAN コード
- * （2026-12-05 に実機の /dev/input/event4 で測定した値）。
- * これらのボタンを押すと、システムが「アプリが無効に設定されている
- * ため、使用できません」トーストを出すため、トースト抑制の
- * トリガー判定に使う。Android 依存なし（JVM 単体テスト可能）。
+ * XRJ-55X90J のリモコンのサービスボタン 8 個の MSC_SCAN コードと、
+ * 各ボタンが標準で起動するアプリのパッケージ名
+ * （2026-12-05 に実機の /dev/input/event4 と logcat で測定した値）。
+ * トースト抑制のトリガー判定と、起床時の推測上書き
+ * （前面アプリから押されたボタンを逆引きする）に使う。
+ * Android 依存なし（JVM 単体テスト可能）。
  */
 public final class ServiceButtons {
 
@@ -21,15 +22,41 @@ public final class ServiceButtons {
             "000c04ed", // My BRAVIA
     };
 
+    /** SCANS と同じ並びで、各ボタンが標準で起動するアプリ。 */
+    private static final String[] STOCK_PACKAGES = {
+            "jp.happyon.android",                    // Hulu
+            "com.netflix.ninja",                     // Netflix
+            "jp.unext.tv.player",                    // U-NEXT
+            "com.amazon.amazonvideo.livingroom",     // Prime Video
+            "tv.abema",                              // ABEMA
+            "jp.tmediahd.android.tsutaya_tv_atv",    // TSUTAYA TV
+            "com.google.android.youtube.tv",         // YouTube
+            "jp.sony.mybravia",                      // My BRAVIA
+    };
+
     private ServiceButtons() {
     }
 
     /** スキャンコードがサービスボタンのものかどうか。 */
     public static boolean isServiceScan(String scan) {
-        if (scan == null) return false;
-        for (String s : SCANS) {
-            if (s.equalsIgnoreCase(scan)) return true;
+        return stockPackageForScan(scan) != null;
+    }
+
+    /** スキャンコードに対応する標準アプリのパッケージ名。無ければ null。 */
+    public static String stockPackageForScan(String scan) {
+        if (scan == null) return null;
+        for (int i = 0; i < SCANS.length; i++) {
+            if (SCANS[i].equalsIgnoreCase(scan)) return STOCK_PACKAGES[i];
         }
-        return false;
+        return null;
+    }
+
+    /** 標準アプリのパッケージ名に対応するスキャンコード。無ければ null。 */
+    public static String scanForStockPackage(String pkg) {
+        if (pkg == null) return null;
+        for (int i = 0; i < STOCK_PACKAGES.length; i++) {
+            if (STOCK_PACKAGES[i].equals(pkg)) return SCANS[i];
+        }
+        return null;
     }
 }

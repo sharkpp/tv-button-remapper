@@ -21,7 +21,7 @@ public final class EventLog {
 
     private static final String PREFS = "event_log";
     private static final String KEY_LINES = "lines";
-    private static final int MAX_LINES = 40;
+    private static final int MAX_LINES = 80;
 
     private EventLog() {
     }

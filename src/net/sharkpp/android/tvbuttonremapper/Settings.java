@@ -20,6 +20,7 @@ public final class Settings {
     private static final String KEY_TOAST_MODE = "toast_suppress_mode";
     private static final String KEY_LAUNCH_DELAY = "launch_delay_ms";
     private static final String KEY_MODE = "operation_mode";
+    private static final String KEY_WAKE_OVERRIDE = "wake_override_enabled";
 
     /** 動作モード: 未選択。 */
     public static final int MODE_UNSET = 0;
@@ -80,6 +81,20 @@ public final class Settings {
 
     public static void setOperationMode(Context ctx, int mode) {
         prefs(ctx).edit().putInt(KEY_MODE, mode).apply();
+    }
+
+    /**
+     * 起床時の推測上書き: 電源オフ中にサービスキーを押して起床した場合、
+     * その押下自体は入力ストリームが開く前に起きるため検知できない。
+     * SCREEN_ON 直後に元のサービスアプリが前面に来ていたら、割り当て先を
+     * 起動して上書きする（既定 ON。誤爆が気になる場合は OFF にできる）。
+     */
+    public static boolean wakeOverrideEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_WAKE_OVERRIDE, true);
+    }
+
+    public static void setWakeOverrideEnabled(Context ctx, boolean value) {
+        prefs(ctx).edit().putBoolean(KEY_WAKE_OVERRIDE, value).apply();
     }
 
     public static boolean setupCompleted(Context ctx) {

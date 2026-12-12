@@ -1,4 +1,6 @@
+import net.sharkpp.android.tvbuttonremapper.ForegroundApp;
 import net.sharkpp.android.tvbuttonremapper.GlobalKeys;
+import net.sharkpp.android.tvbuttonremapper.InputDevices;
 import net.sharkpp.android.tvbuttonremapper.KeyNames;
 import net.sharkpp.android.tvbuttonremapper.ServiceButtons;
 import net.sharkpp.android.tvbuttonremapper.ToastHunt;
@@ -53,6 +55,8 @@ public class TestMain {
         testKeyNames();
         testToastHunt();
         testServiceButtons();
+        testInputDevices();
+        testForegroundApp();
         testMockServer();
         System.out.println("\nALL TESTS PASSED (" + passed + " checks)");
     }
@@ -715,6 +719,104 @@ public class TestMain {
                 "service scan: null is false");
         check(ServiceButtons.isServiceScan("000C04E6"),
                 "service scan: uppercase also matches");
+        // スキャンコード ↔ 標準アプリの対応（起床時の推測上書きで使う）
+        check("jp.happyon.android".equals(
+                ServiceButtons.stockPackageForScan("000c04e6")),
+                "service scan: Hulu scan -> package");
+        check("000c04e6".equals(
+                ServiceButtons.scanForStockPackage("jp.happyon.android")),
+                "service scan: Hulu package -> scan");
+        check("000c0547".equals(
+                ServiceButtons.scanForStockPackage("com.netflix.ninja")),
+                "service scan: Netflix package -> scan");
+        check(ServiceButtons.stockPackageForScan("000c0224") == null,
+                "service scan: unknown scan has no package");
+        check(ServiceButtons.scanForStockPackage("com.example.app") == null,
+                "service scan: unknown package has no scan");
+        check(ServiceButtons.scanForStockPackage(null) == null,
+                "service scan: null package");
+    }
+
+    static void testInputDevices() {
+        // /proc/bus/input/devices のサンプル: リモコン(event4)・赤外線(event2)・
+        // キーボード(EV_MSCなし)・タッチ(EV_KEYなし)・名前なし
+        String proc =
+                "I: Bus=0019 Vendor=0000 Product=0000 Version=0000\n"
+                + "N: Name=\"gpio-keys\"\n"
+                + "H: Handlers=kbd event0 \n"
+                + "B: EV=3\n"
+                + "B: KEY=400000000 0 0 0 0\n"
+                + "\n"
+                + "I: Bus=0019 Vendor=0000 Product=0000 Version=0000\n"
+                + "N: Name=\"Sony IR Receiver\"\n"
+                + "H: Handlers=kbd event2 \n"
+                + "B: EV=100013\n"
+                + "B: MSC=10\n"
+                + "\n"
+                + "I: Bus=0005 Vendor=054c Product=0cd5 Version=0001\n"
+                + "N: Name=\"Sony TV Remote\"\n"
+                + "H: Handlers=kbd event4 \n"
+                + "B: EV=120013\n"
+                + "B: MSC=10\n"
+                + "\n"
+                + "I: Bus=0003 Vendor=0000 Product=0000 Version=0000\n"
+                + "N: Name=\"touchscreen\"\n"
+                + "H: Handlers=event5 \n"
+                + "B: EV=9\n"
+                + "\n"
+                + "I: Bus=0005 Vendor=054c Product=0cd5 Version=0001\n"
+                + "N: Name=\"Sony TV Remote\"\n"
+                + "H: Handlers=kbd event9 \n"
+                + "B: EV=120013\n"
+                + "B: MSC=10\n";
+        java.util.List<InputDevices.Candidate> c =
+                InputDevices.parseCandidates(proc);
+        // EV_KEY+EV_MSC を持つのは event2 / event4 / event9。event4 が先頭
+        check(c.size() == 3, "inputdev: candidate count");
+        check(c.get(0).node.equals("/dev/input/event4"),
+                "inputdev: event4 first");
+        check(c.get(1).node.equals("/dev/input/event2"),
+                "inputdev: then ascending (event2)");
+        check(c.get(2).node.equals("/dev/input/event9"),
+                "inputdev: then ascending (event9)");
+        check(c.get(0).name.equals("Sony TV Remote"),
+                "inputdev: name parsed");
+        check(InputDevices.summarize(c).startsWith("event4(Sony TV Remote),"),
+                "inputdev: summary");
+        check(InputDevices.parseCandidates("").isEmpty(),
+                "inputdev: empty");
+        check(InputDevices.parseCandidates(null).isEmpty(),
+                "inputdev: null");
+        check(InputDevices.parseCandidates("garbage\n\nmore garbage").isEmpty(),
+                "inputdev: garbage");
+        // EV が複数ワードでも下位ワードで判定できる
+        String multiWord =
+                "N: Name=\"x\"\n"
+                + "H: Handlers=event7 \n"
+                + "B: EV=1 120013\n";
+        check(InputDevices.parseCandidates(multiWord).size() == 1,
+                "inputdev: multi-word EV bitmap");
+    }
+
+    static void testForegroundApp() {
+        String dump =
+                "  mCurrentFocus=Window{1a2b3c u0 jp.happyon.android/"
+                        + "jp.happyon.android.MainActivity}\n"
+                + "  mFocusedApp=ActivityRecord{4d5e6f u0 jp.happyon.android/"
+                        + ".MainActivity t42}\n";
+        check("jp.happyon.android".equals(ForegroundApp.parse(dump)),
+                "foreground: mCurrentFocus");
+        String onlyFocused =
+                "  mCurrentFocus=null\n"
+                + "  mFocusedApp=ActivityRecord{4d5e6f u0 com.netflix.ninja/"
+                        + ".MainActivity t42}\n";
+        check("com.netflix.ninja".equals(ForegroundApp.parse(onlyFocused)),
+                "foreground: falls back to mFocusedApp");
+        check(ForegroundApp.parse("  mCurrentFocus=null\n") == null,
+                "foreground: null focus");
+        check(ForegroundApp.parse("") == null, "foreground: empty");
+        check(ForegroundApp.parse(null) == null, "foreground: null");
+        check(ForegroundApp.parse("garbage") == null, "foreground: garbage");
     }
 
     static void testToastHunt() {
