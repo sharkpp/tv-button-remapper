@@ -2,3 +2,6 @@
 *.apk
 *.idsig
 build/
+
+# 署名鍵（非公開。リポジトリに含めない）
+debug.keystore

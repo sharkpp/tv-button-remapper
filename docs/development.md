@@ -22,8 +22,12 @@ java -cp /tmp/adbtest TestMain
 
 - ビルド: `./build.sh`（aapt2 → javac → d8 → zipalign → apksigner の手動ビルド。
   Gradle は使っていません）。targetSdk/compileSdk 31、minSdk 23。
-- 署名は debug 鍵です。`debug.keystore` は**ビルド再現のためにあえて
-  リポジトリに含めています**（配布用キーではありません）。
+- 署名鍵 `debug.keystore` は非公開で、リポジトリには含まれていません
+  （.gitignore 済み）。無い場合は build.sh が自動生成します。作り方と
+  注意点は README の「署名鍵（keystore）について」を参照してください。
+  v3.10 までは鍵をリポジトリに含めていたため、v3.11 で鍵を
+  ローテーションしました（旧鍵は git 履歴に残っていますが、
+  v3.11 以降の署名とは別物です）。
 - git のローカル設定は user.name=`sharkpp`、
   user.email=`sharkpp@users.noreply.github.com` で初期化しています。
   本人の設定に合わせて変更してください。

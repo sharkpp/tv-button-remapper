@@ -21,10 +21,15 @@ import java.util.Set;
 /**
  * セットアップ画面: 2項目を縦に並べ、完了した項目にはチェックマークを付ける。
  *  1. ADB 接続
- *  2. グローバルキー受信コンポーネントの無効化
- *     （判定方法があるものはその状態を見て判定し、最終的には
- *      「インストールされていない」ではない形で何か無効化されていれば OK とする。
- *      具体的には対象パッケージのいずれかが DISABLED_USER または HIDDEN であれば OK）
+ *  2. 動作モードの選択
+ *     - 上書きモード（推奨）: sonyvendorservice を有効のままにし、元の
+ *       アプリが起動した後から割り当てアプリを前面に出して上書きする。
+ *       選んだ時点でステップ2は OK（起動ディレイが 0 なら 900ms にする）。
+ *     - 無効化方式（非推奨）: 受信先パッケージ全体を無効化して元の
+ *       キー動作を止める。対象パッケージのいずれかが無効化された
+ *       状態（DISABLED_USER / HIDDEN / ユーザー削除）になれば OK。
+ *       モード未選択でも、既に何か無効化されていれば OK とする
+ *       （無効化方式で使っていた既存ユーザー向け）。
  * NG の場合はこの画面で順番に試せる（接続は自動リトライされ、無効化は
  * 一覧のトグルボタンから実行できる）。両方 OK になるとセットアップ完了
  * フラグを立て、次回起動からはボタン追加画面が直接開く。
@@ -40,6 +45,7 @@ public class SetupActivity extends Activity {
     private TextView step1View;
     private TextView step1Detail;
     private TextView step2View;
+    private TextView modeView;
     private LinearLayout globalKeyContainer;
     private LinearLayout doneContainer;
 
@@ -107,9 +113,35 @@ public class SetupActivity extends Activity {
         devBtn.setOnClickListener(v -> openDevelopmentSettings());
         root.addView(devBtn);
 
-        // ---- ステップ2: 受信コンポーネント無効化 ----
+        // ---- ステップ2: 動作モードの選択 ----
         step2View = UiKit.text(this, "", 20, Color.WHITE);
         root.addView(step2View);
+        root.addView(UiKit.text(this,
+                "サービスボタンを押したときの元の動作をどう扱うかを"
+                        + "選びます。\n"
+                        + "・上書きモード（推奨）: 元のアプリの起動はそのままにし、"
+                        + "少し遅らせて割り当てたアプリを前面に出して上書きします。"
+                        + "TV の基本機能に影響しません（元のアプリが一瞬見える"
+                        + "ことがあります）。\n"
+                        + "・無効化方式（非推奨）: 受信先パッケージ全体を無効化して"
+                        + "元の動作を止めます。sonyvendorservice はリモコンや"
+                        + "チューナーなど TV の基本機能の一部も担っているため、"
+                        + "無効化するとリモコンが効かなくなったりテレビ画面が"
+                        + "真っ黒になることが実機で確認されています。",
+                14, Color.LTGRAY));
+        modeView = UiKit.text(this, "", 15, Color.LTGRAY);
+        root.addView(modeView);
+        Button overrideBtn = UiKit.button(this, "上書きモードにする（推奨）");
+        overrideBtn.setOnClickListener(v -> setOperationMode(Settings.MODE_OVERRIDE));
+        root.addView(overrideBtn);
+        Button disableModeBtn = UiKit.button(this, "無効化方式にする（非推奨）");
+        disableModeBtn.setOnClickListener(v -> setOperationMode(Settings.MODE_DISABLE));
+        root.addView(disableModeBtn);
+        updateModeView();
+        root.addView(UiKit.text(this,
+                "グローバルキー受信先の一覧（無効化方式で使う場合や、"
+                        + "無効化を戻す場合に使います）",
+                15, Color.WHITE));
         Button refresh = UiKit.button(this, "一覧を取得／更新");
         refresh.setOnClickListener(v -> fetchGlobalKeys());
         root.addView(refresh);
@@ -193,6 +225,56 @@ public class SetupActivity extends Activity {
 
         updateStep1(AdbManager.get(this).state());
         updateStep2View();
+    }
+
+    /** 動作モードの表示を更新する。 */
+    private void updateModeView() {
+        if (modeView == null) return;
+        String label;
+        switch (Settings.operationMode(this)) {
+            case Settings.MODE_OVERRIDE:
+                label = "現在の設定: 上書きモード";
+                break;
+            case Settings.MODE_DISABLE:
+                label = "現在の設定: 無効化方式";
+                break;
+            default:
+                label = "現在の設定: 未選択";
+                break;
+        }
+        modeView.setText(label);
+    }
+
+    /** 動作モードを変更する。 */
+    private void setOperationMode(int mode) {
+        Settings.setOperationMode(this, mode);
+        updateModeView();
+        if (mode == Settings.MODE_OVERRIDE) {
+            boolean delaySet = false;
+            if (Settings.launchDelayMs(this) == 0) {
+                Settings.setLaunchDelayMs(this, 900);
+                updateLaunchDelayView();
+                delaySet = true;
+            }
+            UiKit.showResult(this, "設定しました",
+                    "上書きモードにしました。sonyvendorservice は有効の"
+                            + "ままにしてください（無効化している場合は下の"
+                            + "一覧から「有効化する（戻す）」で戻してください）。"
+                            + (delaySet
+                                    ? "\n割り当てアプリの起動ディレイを 900ms に"
+                                            + "設定しました。"
+                                    : ""),
+                    "");
+        } else {
+            UiKit.showResult(this, "設定しました",
+                    "無効化方式にしました。下の一覧から対象パッケージ"
+                            + "（通常は com.sony.dtv.sonyvendorservice）を"
+                            + "無効化してください。TV の基本機能に副作用が"
+                            + "出ることがあります。問題が出たら「有効化する"
+                            + "（戻す）」で戻し、上書きモードを使ってください。",
+                    "");
+        }
+        evaluateCompletion();
     }
 
     /** 起動タイミングの表示を更新する。 */
@@ -501,8 +583,13 @@ public class SetupActivity extends Activity {
         }
     }
 
-    /** ステップ2の OK 判定: 実在する受信先パッケージのどれかが無効化されていれば OK。 */
+    /**
+     * ステップ2の OK 判定。
+     * 上書きモードを選んでいれば OK。無効化方式（または未選択）の場合は、
+     * 実在する受信先パッケージのどれかが無効化されていれば OK。
+     */
     private boolean step2Ok() {
+        if (Settings.operationMode(this) == Settings.MODE_OVERRIDE) return true;
         if (globalKeys == null) return false;
         for (String[] e : globalKeys) {
             GlobalKeys.PackageState st = packageStates.get(GlobalKeys.packageOf(e[1]));
@@ -523,19 +610,27 @@ public class SetupActivity extends Activity {
 
     private void updateStep2View() {
         if (step2View == null) return;
-        if (!AdbManager.get(this).isConnected()) {
-            step2View.setText("✗ 2. グローバルキー受信コンポーネントの無効化"
-                    + "（ADB接続後に確認できます）");
-            step2View.setTextColor(UiKit.RED);
-        } else if (step2Ok()) {
-            step2View.setText("✓ 2. グローバルキー受信コンポーネントの無効化");
+        int mode = Settings.operationMode(this);
+        if (mode == Settings.MODE_OVERRIDE) {
+            step2View.setText("✓ 2. 動作モードの選択（上書きモード）");
             step2View.setTextColor(UiKit.GREEN);
+        } else if (step2Ok()) {
+            step2View.setText("✓ 2. 動作モードの選択（無効化方式）");
+            step2View.setTextColor(UiKit.GREEN);
+        } else if (mode == Settings.MODE_UNSET) {
+            step2View.setText("✗ 2. 動作モードの選択"
+                    + "（下のボタンで選んでください）");
+            step2View.setTextColor(UiKit.RED);
+        } else if (!AdbManager.get(this).isConnected()) {
+            step2View.setText("✗ 2. 動作モードの選択（無効化方式："
+                    + "ADB接続後に無効化できます）");
+            step2View.setTextColor(UiKit.RED);
         } else if (step2Pending()) {
-            step2View.setText("… 2. グローバルキー受信コンポーネントの無効化（確認中）");
+            step2View.setText("… 2. 動作モードの選択（無効化方式：確認中）");
             step2View.setTextColor(UiKit.YELLOW);
         } else {
-            step2View.setText("✗ 2. グローバルキー受信コンポーネントの無効化"
-                    + "（下の一覧から対象パッケージを無効化してください）");
+            step2View.setText("✗ 2. 動作モードの選択（無効化方式："
+                    + "下の一覧から対象パッケージを無効化してください）");
             step2View.setTextColor(UiKit.RED);
         }
     }

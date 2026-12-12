@@ -7,8 +7,10 @@ import android.content.SharedPreferences;
  * アプリ設定（SharedPreferences）。
  * - デバッグモード: 通常時は細かい表示（診断情報・コマンド出力・スキャンコード等）を
  *   出さず、デバッグモード ON のときだけ表示する。
- * - セットアップ完了フラグ: ADB 接続とグローバルキー受信コンポーネントの
- *   無効化が確認できたら立てる。完了していれば起動時はボタン追加画面を出す。
+ * - セットアップ完了フラグ: ADB 接続と動作モードの選択が確認できたら立てる。
+ *   完了していれば起動時はボタン追加画面を出す。
+ * - 動作モード: 上書きモード（推奨）と無効化方式（非推奨）のどちらで
+ *   使うか。セットアップ画面のステップ2で選ぶ。
  */
 public final class Settings {
 
@@ -17,6 +19,20 @@ public final class Settings {
     private static final String KEY_SETUP_DONE = "setup_completed";
     private static final String KEY_TOAST_MODE = "toast_suppress_mode";
     private static final String KEY_LAUNCH_DELAY = "launch_delay_ms";
+    private static final String KEY_MODE = "operation_mode";
+
+    /** 動作モード: 未選択。 */
+    public static final int MODE_UNSET = 0;
+    /**
+     * 動作モード: 上書きモード（推奨）。sonyvendorservice を有効のままにし、
+     * 元のアプリが起動した後から割り当てアプリを前面に出して上書きする。
+     */
+    public static final int MODE_OVERRIDE = 1;
+    /**
+     * 動作モード: 無効化方式（非推奨）。受信先パッケージ全体を無効化して
+     * 元のキー動作を止める。TV の基本機能に副作用が出ることがある。
+     */
+    public static final int MODE_DISABLE = 2;
 
     /** トースト抑制: しない（トーストは表示される）。 */
     public static final int TOAST_MODE_OFF = 0;
@@ -56,6 +72,14 @@ public final class Settings {
 
     public static void setToastSuppressMode(Context ctx, int mode) {
         prefs(ctx).edit().putInt(KEY_TOAST_MODE, mode).apply();
+    }
+
+    public static int operationMode(Context ctx) {
+        return prefs(ctx).getInt(KEY_MODE, MODE_UNSET);
+    }
+
+    public static void setOperationMode(Context ctx, int mode) {
+        prefs(ctx).edit().putInt(KEY_MODE, mode).apply();
     }
 
     public static boolean setupCompleted(Context ctx) {
