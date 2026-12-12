@@ -24,6 +24,8 @@ public class RemapService extends Service {
 
     private String lastScan = null;
     private long lastScanAt = 0;
+    /** 最後に SCREEN_ON を受けた時刻（未受信なら 0）。 */
+    private volatile long lastScreenOnAt = 0;
 
     /** 「押したときだけ抑制」で、抑制を解除するまでの時間（トースト表示時間より長く取る）。 */
     private static final long TOAST_RESTORE_MS = 3500;
@@ -74,6 +76,14 @@ public class RemapService extends Service {
             // 接続が張れたタイミングで抑制モードを反映する
             // （常時=抑制、それ以外は解除状態に初期化する）
             ToastSuppressor.applyForMode(this);
+            // 起床直後は接続がフラッピングして定期確認のタイミングと
+            // ずれることがある。接続が張れた瞬間にも前面確認を行う。
+            long sinceScreenOn = System.currentTimeMillis() - lastScreenOnAt;
+            if (lastScreenOnAt > 0 && sinceScreenOn >= 0
+                    && sinceScreenOn < WAKE_CONNECTED_CHECK_WINDOW_MS
+                    && Settings.wakeOverrideEnabled(this)) {
+                checkForegroundOnce(null);
+            }
         }
     };
 
@@ -153,7 +163,9 @@ public class RemapService extends Service {
                 @Override
                 public void onReceive(Context context, Intent intent) {
                     EventLog.record(RemapService.this, "SCREEN_ON");
-                    AdbManager.get(RemapService.this).start();
+                    lastScreenOnAt = System.currentTimeMillis();
+                    // 待機中は再接続間隔を空けているので、起床で即復帰させる
+                    AdbManager.get(RemapService.this).kick();
                     armWakeOverride();
                 }
             };
@@ -171,6 +183,8 @@ public class RemapService extends Service {
             {4_000, 8_000, 13_000, 20_000, 30_000};
     /** 推測上書きを連続で発火させないための間隔。 */
     private static final long WAKE_OVERRIDE_COOLDOWN_MS = 60_000;
+    /** SCREEN_ON からこの時間内に接続が張れたら、その瞬間にも前面確認する。 */
+    private static final long WAKE_CONNECTED_CHECK_WINDOW_MS = 45_000;
 
     private int wakeCheckIndex = 0;
     private long lastWakeOverrideAt = 0;
@@ -185,22 +199,37 @@ public class RemapService extends Service {
         mainHandler.postDelayed(wakeCheckRunnable, WAKE_CHECK_DELAYS_MS[0]);
     }
 
+    private interface WakeCheckCallback {
+        void onDone(boolean fired);
+    }
+
     private void runWakeCheck() {
         if (!Settings.wakeOverrideEnabled(this)) return;
-        AdbManager mgr = AdbManager.get(this);
-        if (mgr.isConnected()) {
-            mgr.execMarkedAsync(
-                    "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'",
-                    result -> {
-                        if (result != null && tryWakeOverride(result.output)) {
-                            return; // 発火したら以降の確認はしない
-                        }
-                        scheduleNextWakeCheck();
-                    });
+        if (AdbManager.get(this).isConnected()) {
+            checkForegroundOnce(fired -> {
+                // 発火したら以降の確認はしない
+                if (!fired) scheduleNextWakeCheck();
+            });
         } else {
             // 起床直後は接続が張れていないことがある。次の確認で再試行する。
             scheduleNextWakeCheck();
         }
+    }
+
+    /** 前面アプリを1回確認し、条件が合えば推測上書きを発火する。 */
+    private void checkForegroundOnce(WakeCheckCallback after) {
+        AdbManager mgr = AdbManager.get(this);
+        if (!mgr.isConnected()) {
+            if (after != null) after.onDone(false);
+            return;
+        }
+        mgr.execMarkedAsync(
+                "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'",
+                result -> {
+                    boolean fired = result != null
+                            && tryWakeOverride(result.output);
+                    if (after != null) after.onDone(fired);
+                });
     }
 
     private void scheduleNextWakeCheck() {

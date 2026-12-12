@@ -12,6 +12,7 @@ javac -encoding UTF-8 -d /tmp/adbtest \
   src/net/sharkpp/android/tvbuttonremapper/ServiceButtons.java \
   src/net/sharkpp/android/tvbuttonremapper/InputDevices.java \
   src/net/sharkpp/android/tvbuttonremapper/ForegroundApp.java \
+  src/net/sharkpp/android/tvbuttonremapper/ReconnectPolicy.java \
   $(find src -path '*adb*' -name '*.java') test/TestMain.java
 java -cp /tmp/adbtest TestMain
 ```

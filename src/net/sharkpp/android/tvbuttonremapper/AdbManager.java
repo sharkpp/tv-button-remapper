@@ -90,6 +90,11 @@ public final class AdbManager {
     private volatile AdbConnection connection;
     private volatile boolean running = false;
     private Thread loopThread;
+    /** 再接続待ちの打ち切り（画面ON時の kick）用。 */
+    private final Object reconnectWaitLock = new Object();
+    private boolean kickRequested = false;
+    /** 待機中（画面OFF）の再接続間隔の現在値。0 は未使用。 */
+    private volatile long standbySleepMs = 0;
 
     // ---- 入力ストリームの診断情報（実機切り分け用に UI から参照する） ----
     /** 現在開いている入力ノード（/dev/input/eventN）。 */
@@ -163,6 +168,62 @@ public final class AdbManager {
         loopThread.start();
     }
 
+    /**
+     * 画面ON（起床）時の即時復帰キック。
+     * 待機中は再接続間隔を長く空けている（ReconnectPolicy 参照）ため、
+     * 起床したら待ちを打ち切ってすぐ再接続させる。接続自体は張れている
+     * のに入力ストリームが無い場合（待機中に消えたリモコンが戻った等）は
+     * 接続ごと閉じて候補探索からやり直させる。健全に監視中なら何もしない。
+     */
+    public void kick() {
+        if (!running) {
+            start();
+            return;
+        }
+        standbySleepMs = 0;
+        synchronized (reconnectWaitLock) {
+            kickRequested = true;
+            reconnectWaitLock.notifyAll();
+        }
+        AdbConnection conn = connection;
+        if (conn != null && conn.isConnected() && openNodes.isEmpty()) {
+            Log.i(TAG, "kick: connected but no input stream; reconnecting");
+            conn.close();
+        }
+    }
+
+    /** 画面が点いているか。取れない場合は点いている扱い（短い間隔を保つ）。 */
+    private boolean isScreenInteractive() {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager)
+                    appCtx.getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /**
+     * 再接続までの待ち。interruptible なら kick() で打ち切れる
+     * （許可待ちの長い間隔はダイアログ連発防止のため打ち切らない）。
+     */
+    private void waitReconnect(long sleepMs, boolean interruptible)
+            throws InterruptedException {
+        if (!interruptible) {
+            Thread.sleep(sleepMs);
+            return;
+        }
+        long deadline = System.currentTimeMillis() + sleepMs;
+        synchronized (reconnectWaitLock) {
+            while (!kickRequested) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) break;
+                reconnectWaitLock.wait(remaining);
+            }
+            kickRequested = false;
+        }
+    }
+
     /** 許可待ち（公開鍵認証が必要だった）場合の再試行間隔の初期値と上限。 */
     private static final long AUTH_RETRY_INITIAL_MS = 2 * 60_000;
     private static final long AUTH_RETRY_MAX_MS = 10 * 60_000;
@@ -173,18 +234,24 @@ public final class AdbManager {
     private long refusedSinceMs = 0;
 
     private void connectionLoop() {
-        long backoffMs = 1000;
+        long backoffMs = ReconnectPolicy.NORMAL_INITIAL_MS;
         while (running) {
             AdbConnection conn = null;
             long sleepMs = backoffMs;
             boolean keepDetail = false;
+            boolean authWait = false;
+            synchronized (reconnectWaitLock) {
+                // 前の接続中に来た kick を次の待ちに持ち越さない
+                // （今回の試行中に来た kick は待ちを打ち切る）。
+                kickRequested = false;
+            }
             try {
                 setState(State.CONNECTING, HOST + ":" + PORT + " へ接続中…");
                 AdbKey key = AdbKeyStore.load(appCtx);
                 conn = new AdbConnection(HOST, PORT, key, null);
                 connection = conn;
                 conn.connect();
-                backoffMs = 1000;
+                backoffMs = ReconnectPolicy.NORMAL_INITIAL_MS;
                 authBackoffMs = AUTH_RETRY_INITIAL_MS;
                 refusedSinceMs = 0;
                 recordConnected();
@@ -210,9 +277,10 @@ public final class AdbManager {
                     // 許可ダイアログが出てしまうため、間隔を段階的に空ける
                     // （2分 → 4分 → … → 最大10分。接続できたら初期値に戻る）。
                     recordAuthRequired();
+                    authWait = true;
                     sleepMs = authBackoffMs;
                     authBackoffMs = Math.min(authBackoffMs * 2, AUTH_RETRY_MAX_MS);
-                    backoffMs = 1000;
+                    backoffMs = ReconnectPolicy.NORMAL_INITIAL_MS;
                     keepDetail = true;
                     setState(State.DISCONNECTED,
                             "USBデバッグの許可待ち: ダイアログが出たら"
@@ -247,18 +315,28 @@ public final class AdbManager {
                 if (connection == conn) connection = null;
             }
             if (!running) break;
+            if (ReconnectPolicy.shouldUseStandbyBackoff(
+                    isScreenInteractive(), authWait)) {
+                // 画面が消えている間はキーも押されない。待機中に消えた
+                // リモコンへの接続→即死を一晩繰り返さないよう間隔を
+                // 段階的に空ける（画面ONの kick で即打ち切られる）。
+                standbySleepMs = ReconnectPolicy.nextStandbyMs(standbySleepMs);
+                sleepMs = standbySleepMs;
+            } else if (!authWait) {
+                standbySleepMs = 0;
+            }
             if (!keepDetail) {
                 setState(State.DISCONNECTED, "再接続待ち (" + (sleepMs / 1000) + "秒)…");
             }
             try {
-                Thread.sleep(sleepMs);
+                waitReconnect(sleepMs, !authWait);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
             }
             // 上限は短めにする: 入力デバイス（リモコン）がスリープから
             // 戻った直後の再接続が遅れると、その間のキー押下を取りこぼす
-            backoffMs = Math.min(backoffMs * 2, 5000);
+            backoffMs = ReconnectPolicy.nextNormalMs(backoffMs);
         }
         setState(State.DISCONNECTED, "停止中");
     }

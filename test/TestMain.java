@@ -2,6 +2,7 @@ import net.sharkpp.android.tvbuttonremapper.ForegroundApp;
 import net.sharkpp.android.tvbuttonremapper.GlobalKeys;
 import net.sharkpp.android.tvbuttonremapper.InputDevices;
 import net.sharkpp.android.tvbuttonremapper.KeyNames;
+import net.sharkpp.android.tvbuttonremapper.ReconnectPolicy;
 import net.sharkpp.android.tvbuttonremapper.ServiceButtons;
 import net.sharkpp.android.tvbuttonremapper.ToastHunt;
 import net.sharkpp.android.tvbuttonremapper.adb.AdbConnection;
@@ -57,6 +58,7 @@ public class TestMain {
         testServiceButtons();
         testInputDevices();
         testForegroundApp();
+        testReconnectPolicy();
         testMockServer();
         System.out.println("\nALL TESTS PASSED (" + passed + " checks)");
     }
@@ -817,6 +819,36 @@ public class TestMain {
         check(ForegroundApp.parse("") == null, "foreground: empty");
         check(ForegroundApp.parse(null) == null, "foreground: null");
         check(ForegroundApp.parse("garbage") == null, "foreground: garbage");
+    }
+
+    static void testReconnectPolicy() {
+        // 通常時: 1秒から倍々、最大5秒
+        check(ReconnectPolicy.nextNormalMs(0) == 1_000, "reconnect: normal initial");
+        check(ReconnectPolicy.nextNormalMs(1_000) == 2_000, "reconnect: normal doubles");
+        check(ReconnectPolicy.nextNormalMs(4_000) == 5_000, "reconnect: normal capped");
+        check(ReconnectPolicy.nextNormalMs(5_000) == 5_000, "reconnect: normal stays capped");
+        // 待機中: 5秒から倍々、最大5分
+        check(ReconnectPolicy.nextStandbyMs(0) == 5_000, "reconnect: standby initial");
+        check(ReconnectPolicy.nextStandbyMs(5_000) == 10_000, "reconnect: standby doubles");
+        check(ReconnectPolicy.nextStandbyMs(160_000) == 300_000, "reconnect: standby capped");
+        check(ReconnectPolicy.nextStandbyMs(300_000) == 300_000, "reconnect: standby stays capped");
+        // 一晩（7時間）待機しても接続試行は数十回程度に収まる
+        long total = 0;
+        long cur = 0;
+        int attempts = 0;
+        while (total < 7L * 60 * 60 * 1000) {
+            cur = ReconnectPolicy.nextStandbyMs(cur);
+            total += cur;
+            attempts++;
+        }
+        check(attempts < 100, "reconnect: overnight attempts bounded (" + attempts + ")");
+        // 待機バックオフは画面OFFかつ許可待ちでないときだけ
+        check(ReconnectPolicy.shouldUseStandbyBackoff(false, false),
+                "reconnect: standby when screen off");
+        check(!ReconnectPolicy.shouldUseStandbyBackoff(true, false),
+                "reconnect: no standby when screen on");
+        check(!ReconnectPolicy.shouldUseStandbyBackoff(false, true),
+                "reconnect: no standby during auth wait");
     }
 
     static void testToastHunt() {
