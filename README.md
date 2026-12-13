@@ -152,3 +152,14 @@ keytool -genkeypair -keystore debug.keystore \
 
 - [変更履歴](CHANGELOG.md): バージョンごとの変更内容と経緯
 - [開発](docs/development.md): テストの実行方法と開発メモ
+
+## ライセンス
+
+[MIT License](LICENSE)（Copyright © 2026 sharkpp）。
+
+サードパーティ製のランタイムライブラリは使用していません
+（ADB クライアントや入力イベントパーサは独自実装）。
+Android プラットフォーム（AOSP / Apache License 2.0）の API 上で
+動作し、バージョン情報画面の QR コード画像はビルド時に segno
+（BSD 3-Clause）で生成したもので、segno 自体は含まれません。
+詳細はアプリ内のライセンス画面にも記載しています。
