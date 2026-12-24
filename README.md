@@ -152,7 +152,7 @@ keytool -genkeypair -keystore debug.keystore \
 
 - [変更履歴](CHANGELOG.md): バージョンごとの変更内容と経緯
 - [開発](docs/development.md): テストの実行方法と開発メモ
-- [開発記録](docs/history.md): 実測・設計判断・未解決事項の記録（定期更新）
+- [引き継ぎ書](.muse/handovers/): 実測・設計判断・未解決事項の記録（区切りごとに追記。最新を読む）
 
 ## ライセンス
 
